@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-12: reader notes (in progress)
+
+- Escalation page: added reader notes to its tables and figures, merged the commentary that duplicated them into the notes, and shortened captions.
+
 ## 2026-12-12: multi-page website
 
 - Split the single page into Overview, Directory, Escalation, Remediation and Reproducibility pages, with the standard sidebar, logo and footer. No findings changed.
