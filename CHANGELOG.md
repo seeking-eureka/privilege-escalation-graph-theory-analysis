@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-12: multi-page website
+
+- Split the single page into Overview, Directory, Escalation, Remediation and Reproducibility pages, with the standard sidebar, logo and footer. No findings changed.
+- Shared setup and calculations moved to `R/setup.R`.
+- `LICENSE.md` renamed to `LICENSE` (text unchanged) and shown on `license.qmd`.
+- The output is no longer a single self-contained HTML file.
+- Table and figure numbers now restart on each page.
+
 ## 2026-12-12: critical-review fixes
 
 - **Reproducibility:** generator writes to `data/`; untraceable blast-radius input file removed; added `_quarto.yml`, `renv`, committed data.

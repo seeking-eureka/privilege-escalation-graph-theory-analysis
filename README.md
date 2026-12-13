@@ -32,33 +32,39 @@ python3 scripts/generate_ad_data.py       # optional: regenerate data/ (seed 42)
 Rscript -e 'renv::restore()'              # once: install pinned packages
 Rscript scripts/pipeline_diagnostic.R     # check results against expected values
 Rscript tests/testthat.R                  # unit tests
-quarto render                             # writes docs/index.html
+quarto render                             # writes the website to docs/
 ```
+
+## Site Pages
+
+| Page | Contents |
+|---|---|
+| Overview | Introduction, headline results, key takeaways |
+| Directory | Environment, graph construction, membership edge list |
+| Escalation | Paths, chokepoints, declared vs. effective tier |
+| Remediation | Blast radius, backlog, methodological validity |
+| Reproducibility | How to rebuild, limitations, licenses |
 
 ## Repository Structure
 
 ```
-├── R/analysis.R                  # Shared graph functions
-├── data/                         # Generated CSVs (users, groups, memberships, group_nesting, ou_structure)
-├── docs/index.html               # Rendered, self-contained page
-├── images/                       # Original diagram files (not used by the page)
-├── scripts/
-│   ├── generate_ad_data.py
-│   ├── pipeline_diagnostic.R
-│   └── expected_values.json
+├── index.qmd, directory.qmd, escalation.qmd, remediation.qmd, reproducibility.qmd, license.qmd
+├── R/                            # analysis.R (graph functions), setup.R (shared page setup), repro_env.R
+├── data/                         # Generated CSVs
+├── docs/                         # Rendered website
+├── assets/images/                # Logo and favicon
+├── images/                       # Original diagram files (not used by the site)
+├── scripts/                      # Data generator, diagnostic, expected values
 ├── tests/                        # testthat tests
 ├── renv/, renv.lock, .Rprofile   # Pinned R environment
-├── _brand.yml
-├── _quarto.yml
-├── CHANGELOG.md
-├── INSTRUCTIONS.md
-├── LICENSE.md
-└── index.qmd
+├── _quarto.yml, _brand.yml, theme.scss
+├── CHANGELOG.md, INSTRUCTIONS.md, project_spec.md
+└── LICENSE
 ```
 
 ## License
 
-MIT License. See [LICENSE.md](LICENSE.md).
+MIT License. See [LICENSE](LICENSE).
 
 ## Contact
 

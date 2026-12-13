@@ -1,0 +1,190 @@
+---
+title: "Remediation"
+subtitle: "What to fix first, and what the fixes leave behind"
+---
+
+```{r}
+#| label: load
+#| include: false
+source("R/setup.R")
+```
+
+This page ranks the fixes for the exposure traced on the [Escalation](escalation.qmd) page.
+
+## Blast Radius Assessment
+
+For each flagged edge, the single-edge radius is the number of principals who lose their path if only that edge is removed. The sequential column removes edges one at a time, always taking the largest remaining reduction.
+
+```{r}
+#| label: tbl-blast
+#| tbl-cap: "Blast radius per misconfiguration edge"
+
+blast |>
+  arrange(order) |>
+  transmute(misconfig_id, edge, str_to_title(member_type), single, order, marginal,
+            still_reachable) |>
+  house_table(c("ID", "Edge", "Member type", "Single-edge radius", "Sequential order",
+                "Marginal removed", "Principals still reachable"))
+```
+
+The single-edge radii overlap. They add to `r sum(blast$single)`, but only `r n_dependent` distinct principals depend on the flagged edges. Removing M1 alone takes the path away from `r m1$single` principals: `r combine_words(paste(m1_by_dept$n, "from", m1_by_dept$department))`.
+
+```{r}
+#| label: fig-blast
+#| fig-cap: "Single-edge and sequential blast radius. An edge with a large single-edge radius can add nothing once an earlier fix is in place."
+
+blast |>
+  mutate(edge_label = fct_reorder(paste(misconfig_id, str_replace(edge, " -> ", "\n-> ")), -order)) |>
+  select(edge_label, `Single edge` = single, `Sequential marginal` = marginal) |>
+  pivot_longer(-edge_label, names_to = "measure", values_to = "n") |>
+  mutate(measure = factor(measure, c("Sequential marginal", "Single edge"))) |>
+  ggplot(aes(n, edge_label, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.7) +
+  geom_text(aes(label = n), position = position_dodge(width = 0.75), hjust = -0.3, size = 3.3) +
+  scale_fill_manual(values = c("Single edge" = "#AAB4C3", "Sequential marginal" = brand_accent),
+                    name = NULL, breaks = c("Single edge", "Sequential marginal")) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Blast Radius by Misconfiguration Edge", x = "Principals losing their path", y = NULL)
+```
+
+## Remediation Prioritization
+
+@tbl-remediation orders the flagged items by sequential marginal reduction, then lists the residual items the graph surfaced without a flag. Effort ratings are judgments, not results of the analysis.
+
+```{r}
+#| label: tbl-remediation
+#| tbl-cap: "Prioritized remediation backlog"
+
+actions <- tribble(
+  ~misconfig_id, ~action, ~effort, ~owner,
+  "M1", "Remove Finance-Managers from Backup-Operators. If the data export is still needed, create a dedicated SVC-FinExport group with scoped share access.", "Low", "IT / IAM",
+  "M2", "Remove DevSecOps-Privileged from Security-Admins and grant read-only GPO rights on specific OUs. Confirm no pipeline job needs the full scope.", "Medium", "IT / DevSecOps",
+  "M3", "Remove IT-Senior from Network-Admins. Confirm no current IT-Senior member needs network device configuration.", "Low", "IT",
+  "M4", "Remove Executive-Staff from Finance-Managers and give board reporting access through an application role. Worth doing for least privilege even where its marginal reduction is zero.", "Medium", "IT / Business",
+  "M5", "Remove svc-reporting from IT-Admins and provision a dedicated SVC-ReportingShare group with the minimum NTFS permissions.", "Low", "IT / SysAdmin",
+  "M6", "Disable or delete svc-pentest. Issue time-bound accounts for future engagements.", "Low", "IT / Security"
+)
+
+direct_backup <- memberships |>
+  filter(group_name == "Backup-Operators", member_name %in% residual_human$name)
+svc_member <- memberships |> filter(member_name %in% residual_svc$name)
+
+residual_items <- list(
+  list("R1", "Backup-Operators", "IT-Admins", "High",
+       "Replace the backup agents' IT-Admins nesting with rights scoped to backup operations.", "IT / SysAdmin"),
+  list("R2", "Network-Admins", "IT-Admins", "Medium",
+       "Delegate network administration without IT-Admins membership.", "IT / Network"),
+  list("R3", "IT-Admins", "Domain-Admins", "High",
+       "Separate server and workstation administration from domain administration.", "IT / IAM"),
+  list("R4", direct_backup$member_name, direct_backup$group_name, "Low",
+       "Remove the direct Backup-Operators membership.", "IT"),
+  list("R5", svc_member$member_name, svc_member$group_name, "High",
+       "Give each service account a dedicated, least-privilege group.", "IT / Security")
+) |>
+  map(\(x) tibble(
+    id = x[[1]],
+    edge = if (x[[1]] == "R5") paste(length(x[[2]]), "service account memberships")
+           else paste(x[[2]], "->", x[[3]], collapse = "; "),
+    effort = x[[4]], action = x[[5]], owner = x[[6]],
+    marginal = sum(!exposed_by_edge(g_fixed, x[[2]], x[[3]]) %in% intended$name)
+  )) |>
+  list_rbind()
+
+backlog <- bind_rows(
+  blast |>
+    arrange(order) |>
+    left_join(actions, by = join_by(misconfig_id)) |>
+    select(id = misconfig_id, edge, single, marginal, effort, action, owner),
+  residual_items
+) |>
+  mutate(priority = row_number(), single = replace_na(as.character(single), "-"))
+
+backlog |>
+  select(priority, id, edge, single, marginal, action, effort, owner) |>
+  house_table(c("Priority", "ID", "Item", "Single-edge radius", "Marginal removed",
+                "Remediation action", "Effort", "Owner")) |>
+  pack_rows("Flagged misconfigurations (sequential order)", 1, n_misc) |>
+  pack_rows("Residual items (each measured alone, after all flagged fixes)", n_misc + 1, nrow(backlog))
+```
+
+```{r}
+#| label: fig-effort
+#| fig-cap: "Effort against exposure removed. Circles are flagged misconfigurations; triangles are residual items, each measured after all flagged fixes. Effort ratings are assumptions."
+
+backlog |>
+  mutate(
+    effort = factor(effort, c("Low", "Medium", "High"), ordered = TRUE),
+    kind = if_else(str_starts(id, "M"), "Flagged", "Residual")
+  ) |>
+  mutate(x = as.integer(effort) + 0.14 * (row_number() - (n() + 1) / 2),
+         .by = c(effort, marginal)) |>
+  ggplot(aes(x, marginal, shape = kind, color = kind)) +
+  geom_point(size = 4) +
+  geom_text_repel(aes(label = id), size = 3.6, box.padding = 0.5, seed = 2026,
+                  show.legend = FALSE) +
+  scale_x_continuous(breaks = 1:3, labels = c("Low", "Medium", "High"), limits = c(0.6, 3.4)) +
+  scale_shape_manual(values = c(Flagged = 16, Residual = 17), name = NULL) +
+  scale_color_manual(values = c(Flagged = brand_accent, Residual = brand_highlight), name = NULL) +
+  labs(title = "Effort versus Exposure", x = "Estimated effort", y = "Principals removed")
+```
+
+Most flagged items are single membership removals. M2 and M4 also need a replacement way to grant the access people actually use. None is technically hard, which suggests they persisted because no process looked for them.
+
+### What the backlog does not fix
+
+After all `r n_misc` flagged fixes, `r nrow(residual)` principals still reach Domain-Admins: `r nrow(intended)` named administrators, `r nrow(residual_svc)` service accounts and `r nrow(residual_human)` other person.
+
+```{r}
+#| label: tbl-residual
+#| tbl-cap: "Principals that still reach Domain-Admins after every flagged fix"
+
+residual |>
+  transmute(
+    name,
+    status = if_else(intended_admin, "Intended administrator", "Unintended"),
+    path = map_chr(name, \(n) shortest_path_string(g_fixed, n))
+  ) |>
+  arrange(desc(status), name) |>
+  house_table(c("Principal", "Status", "Shortest remaining path"))
+```
+
+## On Methodological Validity: Does This Generalize?
+
+A fair objection is that planted misconfigurations will naturally be found. Three checks bear on it, with limits.
+
+**Remove the planted edges.** With the `r n_misc` flagged edges deleted, `r nrow(residual_unintended)` unintended principals still reach Domain-Admins (@tbl-residual). The clean topology is therefore not clean. @tbl-counterfactual shows which groups carry what remains, and @tbl-counterfactual-mismatch the groups whose label still understates their access.
+
+```{r}
+#| label: tbl-counterfactual
+#| tbl-cap: "Escalation carriers with all flagged edges removed"
+
+escalation_carriers(g_fixed) |>
+  mutate(carried = round(carried, 1)) |>
+  house_table(c("Group", "Principals carried"), full_width = FALSE)
+```
+
+```{r}
+#| label: tbl-counterfactual-mismatch
+#| tbl-cap: "Groups whose declared tier still understates their access with all flagged edges removed"
+
+tier_mismatch(g_fixed) |>
+  filter(node_type == "group") |>
+  transmute(name, declared_tier, effective_tier, first_edge) |>
+  house_table(c("Group", "Declared tier", "Effective tier", "First edge"), full_width = FALSE)
+```
+
+**Add new anomalies.** @tbl-injected adds `r nrow(injected)` random nestings from groups that had no path into Tier 2 groups. All are surfaced. This is a sanity check of the code, not evidence of detection ability: every Tier 2 group already reaches Domain-Admins, so any nesting into one is found by construction.
+
+```{r}
+#| label: tbl-injected
+#| tbl-cap: "Injected nestings and whether each is surfaced"
+
+injected |>
+  mutate(across(c(reaches_target, tier_rule_flags), \(x) if_else(x, "Yes", "No"))) |>
+  house_table(c("Injected member group", "Nested into", "Newly exposed principals",
+                "Reaches Domain-Admins", "Flagged by tier rule"))
+```
+
+**Items without a flag.** The tier rule reports the unflagged nestings and service accounts in the [declared and effective tier table](escalation.qmd#sec-effective-tier). They were written by the same generator that planted the flagged edges, so this is not a blind test either.
+
+The method computes reachability exactly on the edge list it is given. Whether it finds what matters in a real directory depends on the completeness of the extracted data, on which relationship types are modeled, and on having a reliable list of intended administrators. Extraction can use `Get-ADGroupMember` without recursion, or an identity governance platform that exports the membership graph.

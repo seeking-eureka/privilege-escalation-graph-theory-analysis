@@ -5,9 +5,9 @@
 - **Description:** This project models NexaCore's Active Directory environment as a directed graph and applies graph-theoretic analysis — shortest paths, centrality metrics, and reachability — to surface hidden privilege escalation routes. Using a synthetic but operationally realistic 175-principal topology (160 human users, 15 service accounts, 33 groups, 274 membership edges), the analysis demonstrates how six deliberate misconfigurations create multi-hop paths from unprivileged accounts to Domain Admin access. The project is intended to serve as a practical framework for identity governance reviews and AD security assessments in financial services environments.
 - **Abstract:** none. The Introduction carries the motivation and headline results.
 - **Target Audience:** Information security leadership, enterprise risk officers, and board-level risk committees
-- **Output Format:** HTML (self-contained)
+- **Output Format:** Quarto website (see `project_spec.md`)
 - **Render Command:** `quarto render`
-- **Expected Output Path:** `docs/index.html`
+- **Expected Output Path:** `docs/`
 - **Data Sources:**
   - `data/users.csv` — 175 principals (160 human, 15 service); generated synthetically via `scripts/generate_ad_data.py`
   - `data/groups.csv` — 33 groups across 4 declared privilege tiers
@@ -26,6 +26,8 @@ See "Repository Structure" in `README.md`.
 
 ## 3. Document Sections — Required & Ordered
 
+Page assignment is in `project_spec.md`; Session Information sits on the Reproducibility page.
+
 Introduction; Graph Theory as a Risk Framework; The NexaCore AD Topology; Graph Construction; Privilege Escalation Path Analysis; Chokepoints and Critical Nodes; Declared Tier and Effective Tier; Blast Radius Assessment; Remediation Prioritization (including residual exposure); Membership Edge List; On Methodological Validity; Key Takeaways & Conclusion; Session Information.
 
 The model covers group-membership edges only. Every result number in the body is computed inline.
@@ -34,7 +36,7 @@ The model covers group-membership edges only. Every result number in the body is
 
 ## 4. YAML Header
 
-See `index.qmd`. No `abstract:` field.
+Site settings are in `_quarto.yml`. Only `index.qmd` carries author and date. No `abstract:` field.
 
 ---
 
@@ -132,10 +134,10 @@ Pinned in `renv.lock`: tidyverse, igraph, ggraph, ggrepel, kableExtra, knitr, re
 
 ## 10. Deliverables Checklist
 
-- [ ] `index.qmd` — primary rendered document
+- [ ] Five site pages plus `license.qmd`
 - [ ] `_brand.yml` — confirmed in root
 - [ ] `README.md` — complete
-- [ ] Output HTML — confirmed self-contained (`embed-resources: true`)
+- [ ] `quarto render` completes without warnings
 - [ ] LinkedIn post (if requested)
 
 ---
@@ -177,7 +179,7 @@ Patrick Lefler | https://www.linkedin.com/in/patricklefler/ | patrick-lefler.git
 
 ## 12. Open Issues & Decisions Log
 
-- [2026-12-12] — Expanding to a multi-page website (with reader notes on tables and figures) is the next task.
+- [2026-12-12] — Reader notes on tables and figures are pending, to be added on request.
 
 ---
 
