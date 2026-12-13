@@ -1,121 +1,59 @@
-# =============================================================================
-# pipeline_diagnostic.R
-# NexaCore AD Governance — Pipeline Verification Script
-#
-# Run this script OUTSIDE Quarto to trace data pipeline stages and verify
-# graph construction without Quarto's message suppression interfering.
-# Usage: Rscript scripts/pipeline_diagnostic.R
-# =============================================================================
+# Verify the data and analysis against scripts/expected_values.json.
+# Usage, from the repository root: Rscript scripts/pipeline_diagnostic.R
+# Exits non-zero if any check fails.
 
-library(tidyverse)
-library(igraph)
-library(tidygraph)
+suppressPackageStartupMessages(library(igraph))
+source("R/analysis.R")
 
-cat("=== NexaCore AD Pipeline Diagnostic ===\n\n")
+ad <- load_ad_data("data")
+g <- build_privilege_graph(ad$users, ad$groups, ad$memberships)
 
-# ── 1. Data ingestion ──────────────────────────────────────────────────────────
-cat("Stage 1: Data ingestion\n")
-users         <- read_csv("data/users.csv",         show_col_types = FALSE)
-groups        <- read_csv("data/groups.csv",         show_col_types = FALSE)
-memberships   <- read_csv("data/memberships.csv",    show_col_types = FALSE)
-group_nesting <- read_csv("data/group_nesting.csv",  show_col_types = FALSE)
+reachable <- reachable_principals(g)
+unintended <- dplyr::filter(reachable, !intended_admin)
+flagged <- flagged_edges(g)
+g_fixed <- delete_named_edges(g, flagged$from, flagged$to)
+sequential <- blast_radius_sequential(g)
+carriers <- escalation_carriers(g)
+cut <- min_cut_to_target(g)
+single <- blast_radius_single(g)
 
-cat("  users.csv:         ", nrow(users),        "rows\n")
-cat("  groups.csv:        ", nrow(groups),       "rows\n")
-cat("  memberships.csv:   ", nrow(memberships),  "rows\n")
-cat("  group_nesting.csv: ", nrow(group_nesting),"rows\n\n")
+named <- function(values, names) as.list(stats::setNames(values, names))
 
-# ── 2. Node table ──────────────────────────────────────────────────────────────
-cat("Stage 2: Node table construction\n")
-user_nodes <- users |>
-  transmute(
-    name       = username,
-    label      = display_name,
-    node_type  = user_type,
-    department = department,
-    is_senior  = is_senior,
-    tier       = NA_integer_,
-    group_type = NA_character_
-  )
+actual <- list(
+  principals = nrow(ad$users),
+  humans = sum(ad$users$user_type == "human"),
+  service_accounts = sum(ad$users$user_type == "service"),
+  intended_admins = sum(ad$users$intended_admin),
+  groups = nrow(ad$groups),
+  membership_edges = nrow(ad$memberships),
+  misconfiguration_edges = sum(E(g)$misconfiguration),
+  reachable = nrow(reachable),
+  reachable_unintended = nrow(unintended),
+  reachable_unintended_humans = sum(unintended$node_type == "human"),
+  reachable_unintended_service = sum(unintended$node_type == "service"),
+  reachable_after_fixes = sort(reachable_principals(g_fixed)$name),
+  hops = named(as.vector(table(reachable$path_length)), names(table(reachable$path_length))),
+  principals_with_multiple_paths = sum(path_multiplicity(g)$n_paths > 1),
+  single_edge_radius = named(single$single, single$misconfig_id),
+  sequential_order = sequential$misconfig_id,
+  sequential_marginal = sequential$marginal,
+  carriers = named(round(carriers$carried, 2), carriers$group),
+  min_cut = paste(cut$from, "->", cut$to),
+  tier_mismatch_groups = sort(with(tier_mismatch(g), name[node_type == "group"]))
+)
 
-group_nodes <- groups |>
-  transmute(
-    name       = group_name,
-    label      = group_name,
-    node_type  = "group",
-    department = NA_character_,
-    is_senior  = FALSE,
-    tier       = as.integer(tier),
-    group_type = group_type
-  )
+expected <- jsonlite::fromJSON("scripts/expected_values.json", simplifyVector = TRUE)
 
-all_nodes <- bind_rows(user_nodes, group_nodes)
-cat("  Total nodes:       ", nrow(all_nodes), "\n")
-cat("  Human:             ", sum(all_nodes$node_type == "human"), "\n")
-cat("  Service:           ", sum(all_nodes$node_type == "service"), "\n")
-cat("  Group:             ", sum(all_nodes$node_type == "group"), "\n\n")
+failures <- character()
+for (key in union(names(expected), names(actual))) {
+  ok <- isTRUE(all.equal(unlist(expected[[key]]), unlist(actual[[key]]), check.attributes = TRUE,
+                         tolerance = 1e-8))
+  cat(sprintf("%-32s %s\n", key, if (ok) "ok" else "FAIL"))
+  if (!ok) failures <- c(failures, key)
+}
 
-# ── 3. Edge table ──────────────────────────────────────────────────────────────
-cat("Stage 3: Edge table construction\n")
-all_edges <- memberships |>
-  transmute(
-    from             = member_name,
-    to               = group_name,
-    member_type      = member_type,
-    misconfiguration = misconfiguration == "True"
-  )
-
-cat("  Total edges:       ", nrow(all_edges), "\n")
-cat("  Misconfiguration:  ", sum(all_edges$misconfiguration), "\n\n")
-
-# Check for any from/to names not in node list
-missing_from <- setdiff(all_edges$from, all_nodes$name)
-missing_to   <- setdiff(all_edges$to,   all_nodes$name)
-if (length(missing_from) > 0) cat("  WARN: missing from nodes:", paste(missing_from, collapse=", "), "\n")
-if (length(missing_to)   > 0) cat("  WARN: missing to nodes:",   paste(missing_to,   collapse=", "), "\n")
-if (length(missing_from) == 0 && length(missing_to) == 0) cat("  Node coverage: OK (all edge endpoints in node table)\n\n")
-
-# ── 4. Graph construction ──────────────────────────────────────────────────────
-cat("Stage 4: Graph construction\n")
-g <- graph_from_data_frame(d = all_edges, directed = TRUE, vertices = all_nodes)
-cat("  Vertices:          ", vcount(g), "\n")
-cat("  Edges:             ", ecount(g), "\n")
-cat("  Graph density:     ", round(graph.density(g), 6), "\n")
-cat("  Weakly connected components:", components(g, mode = "weak")$no, "\n\n")
-
-# ── 5. Reachability to Domain-Admins ──────────────────────────────────────────
-cat("Stage 5: Domain-Admins reachability\n")
-target_idx       <- which(V(g)$name == "Domain-Admins")
-principal_nodes  <- which(V(g)$node_type %in% c("human", "service"))
-path_lengths     <- distances(g, v = principal_nodes, to = target_idx, mode = "out")
-
-n_reachable <- sum(is.finite(path_lengths))
-cat("  Principals with path to Domain-Admins:", n_reachable, "/", length(principal_nodes), "\n")
-
-reachable <- tibble(
-  name        = V(g)$name[principal_nodes],
-  node_type   = V(g)$node_type[principal_nodes],
-  path_length = as.integer(path_lengths[, 1])
-) |> filter(is.finite(path_length))
-
-cat("  By hop count:\n")
-reachable |> count(path_length) |>
-  arrange(path_length) |>
-  mutate(out = paste0("    ", path_length, " hops: ", n, " principals")) |>
-  pull(out) |> cat(sep = "\n")
-
-cat("\n")
-
-# ── 6. Betweenness centrality top 5 ───────────────────────────────────────────
-cat("Stage 6: Betweenness centrality (top 5 groups)\n")
-bw <- betweenness(g, directed = TRUE, normalized = TRUE)
-bw_df <- tibble(name = V(g)$name, node_type = V(g)$node_type, bw = bw) |>
-  filter(node_type == "group") |>
-  arrange(desc(bw)) |>
-  slice_head(n = 5)
-
-bw_df |>
-  mutate(out = paste0("  ", sprintf("%-25s", name), " bw=", round(bw * 100, 4))) |>
-  pull(out) |> cat(sep = "\n")
-
-cat("\n=== Diagnostic complete — pipeline is healthy ===\n")
+if (length(failures) > 0) {
+  cat("\nMismatched:", paste(failures, collapse = ", "), "\n")
+  quit(status = 1)
+}
+cat("\nAll", length(expected), "checks passed.\n")

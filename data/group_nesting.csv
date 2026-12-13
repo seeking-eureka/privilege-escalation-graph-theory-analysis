@@ -1,0 +1,39 @@
+member_group,parent_group,misconfiguration,misconfig_id,notes
+IT-Admins,Domain-Admins,false,,Standard: IT-Admins have domain admin rights
+Security-Admins,Domain-Admins,false,,Standard: Security-Admins have domain admin rights
+Network-Admins,IT-Admins,false,,Network team reports to IT-Admins scope
+Backup-Operators,IT-Admins,false,,Backup agents require IT-Admin level for VSS
+RD-Leads,DevSecOps-Privileged,false,,RD leads need elevated DevSecOps pipeline rights
+Finance-Managers,Backup-Operators,true,M1,"Legacy 2019 data export project — Finance-Managers added to Backup-Operators, never removed"
+DevSecOps-Privileged,Security-Admins,true,M2,DevSecOps-Privileged nested into Security-Admins during 2022 audit — scope never reduced
+IT-Senior,Network-Admins,true,M3,IT-Senior granted Network-Admins during 2023 staffing gap — never revoked
+Executive-Staff,Finance-Managers,true,M4,Executive-Staff nested into Finance-Managers for board reporting — creates unintended privilege path
+PRJ-DataPlatform,Finance-Systems,false,,Project needs finance platform data
+PRJ-DataPlatform,DevSecOps-Privileged,false,,Project deploys its own data pipelines
+HR-Managers,HR-Users,false,,Managers included in dept distribution group
+Finance-Managers,Finance-Users,false,,Managers included in dept distribution group
+RD-Leads,RD-Users,false,,Leads included in dept distribution group
+Ops-Managers,Ops-Users,false,,Managers included in dept distribution group
+IT-Senior,IT-Users,false,,Senior staff included in dept distribution group
+Product-Managers,Product-Users,false,,Managers included in dept distribution group
+PMO-Leads,PMO-Users,false,,Leads included in dept distribution group
+Sales-Managers,Sales-Users,false,,Managers included in dept distribution group
+Risk-Senior,Risk-Users,false,,Senior staff included in dept distribution group
+Legal-Managers,Legal-Users,false,,Managers included in dept distribution group
+Executive-Staff,Executive-Users,false,,Exec staff included in exec distribution group
+HR-Users,All-Staff,false,,All HR in all-staff distribution
+Finance-Users,All-Staff,false,,All Finance in all-staff distribution
+RD-Users,All-Staff,false,,All R&D in all-staff distribution
+Ops-Users,All-Staff,false,,All Ops in all-staff distribution
+IT-Users,All-Staff,false,,All IT in all-staff distribution
+Product-Users,All-Staff,false,,All Product in all-staff distribution
+PMO-Users,All-Staff,false,,All PMO in all-staff distribution
+Sales-Users,All-Staff,false,,All Sales in all-staff distribution
+Risk-Users,All-Staff,false,,All Risk in all-staff distribution
+Legal-Users,All-Staff,false,,All Legal in all-staff distribution
+Executive-Users,All-Staff,false,,All Exec in all-staff distribution
+Finance-Users,Finance-Systems,false,,All finance staff get finance platform access
+Finance-Managers,Finance-Systems,false,,Finance managers also in Finance-Systems
+Risk-Users,GRC-Platform,false,,Risk staff access GRC tooling
+Legal-Users,GRC-Platform,false,,Legal staff access GRC tooling
+All-Staff,VPN-Users,false,,All staff get VPN access

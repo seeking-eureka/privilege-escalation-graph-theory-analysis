@@ -2,16 +2,7 @@
 title: "Mapping the Invisible: Active Directory Privilege Escalation Through Graph Theory Analysis"
 subtitle: "An Identity Governance Case Study — NexaCore Financial Technologies"
 author: "Patrick Lefler"
-abstract: |
-  Active Directory misconfigurations are among the most consistently exploited attack vectors
-  in enterprise environments, yet they remain invisible to conventional access reviews.
-  Point-in-time user-permission reports cannot surface the cumulative effect of nested group
-  memberships accumulated over years of organic growth. This project applies graph theory to
-  NexaCore's synthetic AD topology — 175 principals, 32 groups, and 261 membership edges —
-  to answer a question that static reporting cannot: which standard accounts hold an unbroken
-  chain of group memberships leading to Domain Admin? </br> </br>
-  Using igraph and tidygraph in R, the analysis constructs the full privilege graph, computes shortest escalation paths, and ranks groups by betweenness centrality to identify the nodes serving as critical connectors in every escalation route. Six deliberate misconfigurations — spanning stale project memberships, over-provisioned service accounts, and a legacy pentest account never deprovisioned — create paths as short as four hops from a Finance Analyst to full domain control. The findings translate directly into a prioritized remediation backlog, demonstrating that graph-based identity analysis is both technically tractable and board-communicable.
-date: June 3, 2026
+date: May 21, 2026
 format:
   html:
     code-fold: true
@@ -46,49 +37,35 @@ knitr:
     comment: "#>"
 ---
 
-```{r setup}
+```{r}
 #| label: setup
 #| include: false
 
-# ── Libraries ──────────────────────────────────────────────────────────────────
-library(kableExtra)   # Table formatting
-library(knitr)        # Document rendering
-library(plotly)       # Interactive chart wrapping
-library(scales)       # Axis and label formatting
-library(sessioninfo)  # Session provenance
-library(tidyverse)    # Data manipulation and ggplot2
+library(kableExtra)
+library(knitr)
+library(tidyverse)
+library(igraph, warn.conflicts = FALSE)
+library(ggraph)
+library(ggrepel)
+library(reactable)
 
-library(igraph)       # Core graph construction, path analysis, centrality
-library(tidygraph)    # Tidy API for igraph objects
-library(ggraph)       # Graph visualization (ggplot2 extension)
-library(DT)           # Interactive datatable for edge list exploration
+source("R/analysis.R")
 
-# ── Brand palette ──────────────────────────────────────────────────────────────
 brand_primary   <- "#1A1A2E"
 brand_secondary <- "#16213E"
 brand_accent    <- "#0F3460"
 brand_highlight <- "#E94560"
-brand_surface   <- "#F5F5F5"
 brand_text      <- "#1A1A2E"
 
-brand_palette <- c(
-  primary   = brand_primary,
-  secondary = brand_secondary,
-  accent    = brand_accent,
-  highlight = brand_highlight
-)
-
-# Tier-based node coloring for graph visualizations
 tier_colors <- c(
-  "Tier 1 — Domain"       = brand_highlight,
-  "Tier 2 — Privileged"   = brand_accent,
-  "Tier 3 — Senior"       = brand_secondary,
-  "Tier 4 — Standard"     = "#8899AA",
-  "Human"                 = "#4A90D9",
-  "Service"               = "#E8A838"
+  "Tier 1 — Domain"     = brand_highlight,
+  "Tier 2 — Privileged" = brand_accent,
+  "Tier 3 — Senior"     = "#5B6C8F",
+  "Tier 4 — Standard"   = "#AAB4C3",
+  "Human"               = "#4A90D9",
+  "Service"             = "#E8A838"
 )
 
-# ── ggplot2 theme ──────────────────────────────────────────────────────────────
 theme_nexacore <- function(base_size = 12) {
   theme_minimal(base_size = base_size) +
     theme(
@@ -99,806 +76,741 @@ theme_nexacore <- function(base_size = 12) {
                                       margin = margin(b = 10)),
       plot.caption     = element_text(size = base_size - 3, color = "#888888",
                                       hjust = 0, margin = margin(t = 8)),
-      axis.title       = element_text(size = base_size - 1, color = "#444444"),
-      axis.text        = element_text(size = base_size - 2, color = "#555555"),
       panel.grid.major = element_line(color = "#EEEEEE", linewidth = 0.4),
       panel.grid.minor = element_blank(),
-      panel.background = element_rect(fill = "white", color = NA),
-      plot.background  = element_rect(fill = "white", color = NA),
       legend.position  = "bottom",
-      legend.title     = element_text(size = base_size - 2, face = "bold"),
-      legend.text      = element_text(size = base_size - 2),
-      strip.text       = element_text(face = "bold", size = base_size - 1)
+      legend.title     = element_text(size = base_size - 2, face = "bold")
+    )
+}
+theme_set(theme_nexacore())
+
+graph_theme <- function() {
+  theme_graph(base_family = "sans") +
+    theme(
+      plot.title      = element_text(face = "bold", size = 13, color = brand_primary),
+      plot.subtitle   = element_text(size = 10, color = "#555555"),
+      plot.caption    = element_text(size = 8, color = "#888888"),
+      legend.position = "bottom",
+      legend.box      = "vertical"
     )
 }
 
-theme_set(theme_nexacore())
-
-# ── Data ingestion ─────────────────────────────────────────────────────────────
-users        <- read_csv("data/users.csv",        show_col_types = FALSE)
-groups       <- read_csv("data/groups.csv",        show_col_types = FALSE)
-memberships  <- read_csv("data/memberships.csv",   show_col_types = FALSE)
-group_nesting <- read_csv("data/group_nesting.csv", show_col_types = FALSE)
-ou_structure  <- read_csv("data/ou_structure.csv",  show_col_types = FALSE)
+house_table <- function(data, col.names = names(data), full_width = TRUE) {
+  kbl(data, format = "html", col.names = col.names, row.names = FALSE) |>
+    kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed"),
+      full_width = full_width, position = "left", font_size = 13
+    )
+}
 ```
 
+```{r}
+#| label: analysis
+#| include: false
 
+ad <- load_ad_data("data")
+users <- ad$users
+groups <- ad$groups
+memberships <- ad$memberships
+g <- build_privilege_graph(users, groups, memberships)
+
+n_principals <- nrow(users)
+n_human      <- sum(users$user_type == "human")
+n_service    <- sum(users$user_type == "service")
+n_groups     <- nrow(groups)
+n_edges      <- nrow(memberships)
+
+reachable <- reachable_principals(g)
+exposed   <- filter(reachable, !intended_admin)
+intended  <- filter(reachable, intended_admin)
+exp_human <- filter(exposed, node_type == "human")
+exp_svc   <- filter(exposed, node_type == "service")
+exp_standard <- filter(exp_human, !is_senior)
+
+flagged <- flagged_edges(g)
+n_misc  <- nrow(flagged)
+single  <- blast_radius_single(g)
+seq_radius <- blast_radius_sequential(g)
+blast <- single |>
+  left_join(select(seq_radius, misconfig_id, order, marginal, still_reachable),
+            by = join_by(misconfig_id))
+
+g_fixed  <- delete_named_edges(g, flagged$from, flagged$to)
+residual <- reachable_principals(g_fixed)
+residual_unintended <- filter(residual, !intended_admin)
+residual_svc <- filter(residual_unintended, node_type == "service")
+residual_human <- filter(residual_unintended, node_type == "human")
+n_dependent <- nrow(exposed) - nrow(residual_unintended)
+
+carriers <- escalation_carriers(g)
+top_carrier <- carriers$group[1]
+cut_edges <- min_cut_to_target(g)
+multiplicity <- path_multiplicity(g)
+mismatch <- tier_mismatch(g)
+injected <- inject_anomalies(g, k = 3, seed = 2026)
+
+betweenness_global <- tibble(name = V(g)$name, node_type = V(g)$node_type,
+                             score = betweenness(g, directed = TRUE, normalized = TRUE)) |>
+  filter(node_type == "group") |>
+  arrange(desc(score))
+
+fd <- users |>
+  filter(title == "Finance Director", username %in% exposed$name) |>
+  slice_head(n = 1)
+fd_name <- fd$username
+fd_hops <- exposed$path_length[exposed$name == fd_name]
+
+humans_via_t3 <- sum(all_paths_cross_tier(g, exp_human$name, 3))
+svc_via_t3 <- sum(all_paths_cross_tier(g, exp_svc$name, 3))
+svc_two_hops <- filter(exp_svc, path_length == 2)
+svc_two_hops_design <- intersect(svc_two_hops$name, residual_svc$name)
+
+m1 <- filter(blast, misconfig_id == "M1")
+m1_lost <- exposed_by_edge(g, m1$from, m1$to)
+m1_by_dept <- users |> filter(username %in% m1_lost) |> count(department, sort = TRUE)
+
+pct <- function(x, n) sprintf("%.1f%%", 100 * x / n)
+code_list <- function(x) combine_words(paste0("`", x, "`"))
+```
 
 ## Introduction
 
-Every enterprise Active Directory accumulates debt. A group membership added for a quarterly project in 2019. A service account provisioned with IT-Admin rights because creating a dedicated group felt like unnecessary overhead. A pentest account that outlived its engagement by two years because nobody owns the deprovisioning checklist. Individually, each decision was defensible. Collectively, they form a lattice of nested group relationships that no access review spreadsheet can see.
+Every enterprise Active Directory accumulates debt: a group membership added for a project in 2019, a service account given IT-Admin rights because a dedicated group felt like overhead, a pentest account that outlived its engagement. Each decision was defensible on the day. Together they form nested group relationships that a membership report does not show.
 
-The problem is structural. Conventional AD governance tools produce point-in-time reports: user X is a member of group Y. What they do not produce is the transitive closure — the full set of privileges a principal inherits through an arbitrarily deep chain of group nesting. A Finance Analyst's direct group memberships look entirely benign. The same analyst's *effective* access, traced through four hops of nested groups, may reach Domain-Admins.
+A conventional report says user X is a member of group Y. It does not compute the transitive closure, the full set of privileges a principal inherits through a chain of nested groups. A Finance Director whose direct memberships look ordinary can hold Domain-Admins through `r fd_hops` hops of nesting.
 
-Graph theory is the natural framework for this problem. Active Directory is a directed graph: principals are nodes, membership relationships are edges, and privilege escalation is a path-finding problem. Once the topology is expressed as a graph, the analysis is straightforward — shortest paths, centrality metrics, reachability sets — and the outputs are both precise and visually communicable to non-technical stakeholders.
+This case study models NexaCore Financial Technologies, a synthetic fintech with `r n_principals` principals, `r n_groups` groups and `r n_edges` membership edges, as a directed graph. It covers group membership only: ACLs, sessions, Group Policy and Kerberos delegation are outside the model.
 
-This case study uses NexaCore Financial Technologies as its subject: a synthetic but operationally realistic fintech organization with 175 principals, 32 groups organized across four privilege tiers, and 261 membership edges. Six deliberate misconfigurations — each with a plausible origin story — are embedded in the topology. The analysis surfaces them, traces the escalation paths they enable, and produces a prioritized remediation backlog derived directly from the graph structure.
+The headline results on this synthetic topology:
 
-
+- **`r nrow(exposed)` principals (`r pct(nrow(exposed), n_principals)`) reach Domain-Admins without being intended administrators**: `r nrow(exp_human)` people and `r nrow(exp_svc)` service accounts. A further `r nrow(intended)` named administrators reach it by design.
+- **`r n_dependent` of them depend on the `r n_misc` flagged misconfigurations.** The other `r nrow(residual_unintended)`, including `r nrow(residual_svc)` service accounts, keep their path after every flagged item is fixed.
+- **`r top_carrier` is the main chokepoint**, carrying `r carriers$carried[1]` of the `r nrow(exposed)` paths. Removing `r nrow(cut_edges)` group nestings would separate every unintended principal from Domain-Admins.
 
 ## Graph Theory as a Risk Framework
 
-Risk, at its core, is a problem about relationships. Whether the question is how a default propagates through a counterparty network, how a vulnerability in one supplier compromises a downstream customer, or how a compromised workstation becomes a domain controller — the answer always depends on what connects to what, and through how many intermediaries. Spreadsheets model direct relationships well. They model transitive ones poorly, and in most real-world risk environments, the dangerous relationships are transitive.
+Risk is often a problem about relationships: how a default spreads through a counterparty network, or how a compromised workstation becomes a compromised domain. The answer depends on what connects to what, and through how many intermediaries. Spreadsheets model direct relationships well and transitive ones poorly.
 
-Graph theory provides the formal framework for reasoning about transitive relationships at scale. A graph is simply a set of nodes (entities) and edges (relationships between them). Once a system is expressed in that form, a small toolkit of algorithms answers questions that no tabular data structure can approach efficiently.
+A graph is a set of nodes (entities) and edges (relationships between them). Three ideas are used throughout.
 
-Three concepts from that toolkit appear throughout this analysis:
+**Paths and reachability.** A path from A to B is any chain of edges connecting them. "jsmith is not a member of Domain-Admins" is a direct membership check. "jsmith has no path to Domain-Admins through any chain of groups" is a reachability check. The two can give different answers.
 
-**Paths and reachability.** A path from node A to node B is any sequence of edges that connects them, directly or through intermediaries. Reachability asks whether any path exists at all — not whether A is directly connected to B, but whether B is accessible from A through any chain of relationships. In an access control context, this is the difference between "jsmith is not a member of Domain-Admins" (a direct membership check, answerable by a spreadsheet) and "jsmith has no path to Domain-Admins through any chain of nested group memberships" (a reachability check, requiring graph traversal). Those are different statements, and in practice they frequently return different answers.
+**Shortest paths.** In a membership graph, the number of hops measures how well an exposure is concealed, not how hard it is to exploit. Nested groups are resolved at logon, so a compromised account holds Domain Admin rights at once whether the chain is two hops or five. More hops mean the exposure is harder to see in a direct membership report.
 
-**Shortest paths.** Among all paths from A to B, the shortest is the one requiring the fewest hops. In a privilege escalation context, shortest path length is a proxy for attacker effort: a two-hop path from a compromised account to Domain-Admins is more dangerous than a six-hop path, because it requires fewer intermediate steps that might be detected or blocked. Shortest path analysis produces the concrete escalation chains that make graph findings communicable to non-technical audiences — not "there exists a vulnerability" but "here is the exact sequence of group memberships an attacker would traverse."
+**Chokepoints.** A group that many escalation paths pass through is a place where one change removes a lot of exposure. This study counts paths from principals to Domain-Admins only, and also computes the smallest set of nestings whose removal breaks every unintended path (a minimum cut).
 
-**Betweenness centrality.** For every pair of nodes in a graph, there is a shortest path between them. Betweenness centrality measures how often a given node appears on those shortest paths. A node with high betweenness is a chokepoint — remove it (or harden the edges touching it) and a disproportionate number of paths are disrupted. In an identity governance context, betweenness centrality identifies which groups, if misconfigured, create the broadest exposure. It answers the remediation prioritization question directly: fix this group first, because every escalation path runs through it.
+The diagram below contrasts the two views for one account.
 
-The diagram below makes the core distinction concrete. The left panel shows what a conventional point-in-time access report sees: a single user, a single direct group membership, nothing of concern. The right panel shows the same user in a graph context, where nested group memberships expose a path to Domain-Admins that the access report cannot see.
+```{r}
+#| label: diagram-access
+#| fig-cap: !expr 'paste0("Diagram 1: A direct membership report for ", fd_name, " (left) against the same account followed through group nesting (right). Both are accurate and they support opposite risk conclusions.")'
+#| fig-height: 5
 
-![Diagram 1: The point-in-time report confirms that `aerikksson` holds only a Finance-Manager group membership. The graph above reveals a three-hop path from `Finance-Managers` to `Domain-Admins` through nested group relationships invisible to the report. The spreadsheet answer and the graph answer are both technically accurate and point to opposite risk conclusions.](images/direct_vs_transitive_access.png){width=450}
+direct <- memberships$group_name[memberships$member_name == fd_name]
+route <- strsplit(shortest_path_string(g, fd_name), " -> ")[[1]]
 
-The power of the approach is not that it requires sophisticated mathematics. Breadth-first search — the algorithm underlying all reachability and shortest-path computations in this analysis — was described in 1945 and runs in linear time on graphs of any realistic enterprise size. An AD environment with 50,000 principals and 200,000 membership edges completes a full reachability sweep in seconds on commodity hardware. The computational barrier does not exist. What has historically existed is the absence of a governance process that requires anyone to run the analysis.
+panel_levels <- c("Membership report", "Graph view")
+other <- setdiff(direct, route)
+nodes <- bind_rows(
+  tibble(panel = panel_levels[1], name = fd_name, x = 0, y = 4),
+  tibble(panel = panel_levels[1], name = direct, x = 1.6,
+         y = seq(4, by = -1, length.out = length(direct))),
+  tibble(panel = panel_levels[2], name = route, x = 0,
+         y = rev(seq(4, by = -1, length.out = length(route)))),
+  tibble(panel = panel_levels[2], name = other, x = 1.6,
+         y = seq(length.out = length(other), from = 1, by = 1))
+) |>
+  mutate(
+    panel = factor(panel, panel_levels),
+    y = if_else(panel == panel_levels[2] & x == 0, 4 - (match(name, route) - 1), y),
+    kind = case_when(name == fd_name ~ "Account", name == TARGET ~ "Target", TRUE ~ "Group")
+  )
+links <- bind_rows(
+  tibble(panel = panel_levels[1], from = fd_name, to = direct),
+  tibble(panel = panel_levels[2], from = head(route, -1), to = tail(route, -1)),
+  tibble(panel = panel_levels[2], from = fd_name, to = other)
+) |>
+  mutate(panel = factor(panel, panel_levels)) |>
+  left_join(select(nodes, panel, from = name, x, y), by = join_by(panel, from)) |>
+  left_join(select(nodes, panel, to = name, xend = x, yend = y), by = join_by(panel, to))
 
+ggplot(nodes, aes(x, y)) +
+  geom_segment(data = links,
+               aes(x = x + 0.14 * (xend - x), y = y + 0.14 * (yend - y),
+                   xend = x + 0.82 * (xend - x), yend = y + 0.82 * (yend - y)),
+               color = "#8899AA",
+               arrow = arrow(length = unit(2.5, "mm"), type = "closed")) +
+  geom_label(aes(label = name, fill = kind), color = "white", size = 3.4) +
+  scale_fill_manual(values = c(Account = "#4A90D9", Group = brand_accent,
+                               Target = brand_highlight), guide = "none") +
+  scale_x_continuous(expand = expansion(add = 0.7)) +
+  facet_wrap(~panel) +
+  theme_void() +
+  theme(strip.text = element_text(face = "bold", size = 12, margin = margin(b = 8)))
+```
 
+The computation is inexpensive. Breadth-first search, formalized by Moore in 1959 (and anticipated in Zuse's unpublished 1945 work), underlies the reachability and shortest-path results here and runs in time linear in the number of nodes and edges.
 
 ## The NexaCore AD Topology
 
-NexaCore's Active Directory spans eleven departments and one service account OU, with a group structure organized into four privilege tiers. Before examining escalation paths, it is worth understanding the shape of the environment.
+NexaCore's directory holds human principals in `r n_distinct(users$department[users$user_type == "human"])` departments and a service account OU, with groups organized into four declared privilege tiers.
 
-```{r topology-overview}
-#| label: topology-overview
+```{r}
+#| label: tbl-principals
+#| tbl-cap: "NexaCore principal inventory"
 
-# Principal type summary
-principal_summary <- users |>
+users |>
   count(user_type, name = "count") |>
-  mutate(
-    user_type = str_to_title(user_type),
-    pct       = round(count / sum(count) * 100, 1)
-  ) |>
-  rename(`Principal Type` = user_type, Count = count, `Share (%)` = pct)
-
-kable(
-  principal_summary,
-  format    = "html",
-  caption   = "Table 1: NexaCore Principal Inventory",
-  col.names = c("Principal Type", "Count", "Share (%)")
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = FALSE,
-    position          = "left",
-    font_size         = 13
-  )
+  mutate(user_type = str_to_title(user_type), pct = sprintf("%.1f", 100 * count / sum(count))) |>
+  house_table(c("Principal type", "Count", "Share (%)"), full_width = FALSE)
 ```
 
-```{r dept-breakdown}
-#| label: dept-breakdown
+```{r}
+#| label: tbl-departments
+#| tbl-cap: "Human principals by department"
 
-dept_summary <- users |>
+users |>
   filter(user_type == "human") |>
-  count(department, is_senior) |>
-  pivot_wider(names_from = is_senior, values_from = n, values_fill = 0) |>
-  rename(department_name = department, Senior = `TRUE`, Standard = `FALSE`) |>
-  mutate(Total = Senior + Standard) |>
-  arrange(desc(Total))
-
-kable(
-  dept_summary,
-  format    = "html",
-  caption   = "Table 2: Human Principal Distribution by Department",
-  col.names = c("Department", "Senior", "Standard", "Total")
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
+  summarise(Senior = sum(is_senior), Standard = sum(!is_senior), Total = n(),
+            .by = department) |>
+  arrange(desc(Total)) |>
+  house_table(c("Department", "Senior", "Standard", "Total"))
 ```
 
-```{r group-tier-summary}
-#| label: group-tier-summary
+```{r}
+#| label: tbl-tiers
+#| tbl-cap: "Group inventory by declared tier and type"
 
 tier_labels <- c(
-  "1" = "Tier 1 — Domain (Crown Jewel)",
+  "1" = "Tier 1 — Domain",
   "2" = "Tier 2 — Privileged Infrastructure",
-  "3" = "Tier 3 — Department Senior / Manager",
-  "4" = "Tier 4 — Standard Department & Resource"
+  "3" = "Tier 3 — Department Senior / Manager and Project",
+  "4" = "Tier 4 — Standard Department and Resource"
 )
 
-group_summary <- groups |>
+groups |>
   count(tier, group_type) |>
-  mutate(
-    tier_label = tier_labels[as.character(tier)],
-    group_type = str_to_title(group_type)
-  ) |>
-  select(tier_label, group_type, n) |>
-  rename(`Tier` = tier_label, `Group Type` = group_type, Count = n)
-
-kable(
-  group_summary,
-  format  = "html",
-  caption = "Table 3: Group Inventory by Tier and Type"
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
+  transmute(tier_labels[as.character(tier)], str_to_title(group_type), n) |>
+  house_table(c("Declared tier", "Group type", "Count"))
 ```
 
-The department distribution reflects a technology-oriented financial services firm. Research & Development accounts for 65 of the 160 human principals — 40.6% of the workforce — while the Risk, Legal, and Executive functions each maintain lean headcounts with high seniority ratios. That seniority structure matters for the graph analysis: senior principals in each department receive membership in a department-level manager group, which feeds into the nesting hierarchy that ultimately connects to privileged infrastructure groups.
+These tiers are the labels the organization assigns. Several groups below Tier 1 in fact reach Domain-Admins, as measured in the section on [declared and effective tier](#sec-effective-tier).
 
-The 15 service accounts warrant particular attention. Unlike human principals, service accounts are non-interactive — they authenticate programmatically, their passwords often never expire, and they are rarely reviewed in access certification cycles. Several hold privileged group memberships that were appropriate at provisioning time and have never been revisited.
-
-
+The largest department, `r count(filter(users, user_type == "human"), department, sort = TRUE)$department[1]`, holds `r count(filter(users, user_type == "human"), department, sort = TRUE)$n[1]` of the `r n_human` people. Senior staff join their department's manager group, which is where most nesting into privileged groups starts. The `r n_service` service accounts deserve separate attention: they are non-interactive, their passwords often never expire, and they tend to sit outside access certification.
 
 ## Graph Construction
 
-The privilege graph is a directed graph where an edge from node A to node B indicates that A is a member of B — and therefore inherits B's access. Domain-Admins sits at the apex; all escalation paths terminate there.
+An edge from A to B means A is a member of B and inherits B's access. Domain-Admins is the target and is drawn at the top. All groups are modeled as security groups, because Active Directory distribution groups do not appear in access tokens and so cannot confer access.
 
-```{r graph-construction}
-#| label: graph-construction
+```{r}
+#| label: tbl-graph-stats
+#| tbl-cap: "Privilege graph summary"
 
-# ── Build node table ────────────────────────────────────────────────────────
-user_nodes <- users |>
-  transmute(
-    name        = username,
-    label       = case_when(
-      user_type == "human"   ~ display_name,
-      user_type == "service" ~ display_name,
-      TRUE                   ~ username
-    ),
-    node_type   = user_type,
-    department  = department,
-    is_senior   = is_senior,
-    tier        = NA_integer_,
-    group_type  = NA_character_
-  )
-
-group_nodes <- groups |>
-  transmute(
-    name        = group_name,
-    label       = group_name,
-    node_type   = "group",
-    department  = NA_character_,
-    is_senior   = FALSE,
-    tier        = as.integer(tier),
-    group_type  = group_type
-  )
-
-all_nodes <- bind_rows(user_nodes, group_nodes)
-
-# ── Build edge table ────────────────────────────────────────────────────────
-all_edges <- memberships |>
-  transmute(
-    from             = member_name,
-    to               = group_name,
-    member_type      = member_type,
-    misconfiguration = misconfiguration == "True"
-  )
-
-# ── Construct igraph object ─────────────────────────────────────────────────
-g <- graph_from_data_frame(
-  d        = all_edges,
-  directed = TRUE,
-  vertices = all_nodes
-)
-
-# ── Graph summary ────────────────────────────────────────────────────────────
-graph_stats <- tibble(
-  Metric = c(
-    "Total nodes (principals + groups)",
-    "Human principals",
-    "Service accounts",
-    "Groups",
-    "Total directed edges",
-    "Misconfiguration edges",
-    "Graph density",
-    "Number of weakly connected components"
-  ),
+tibble(
+  Metric = c("Nodes (principals and groups)", "Human principals", "Service accounts",
+             "Groups", "Directed edges", "Misconfiguration edges", "Graph density",
+             "Weakly connected components"),
   Value = c(
-    vcount(g),
-    sum(V(g)$node_type == "human"),
-    sum(V(g)$node_type == "service"),
-    sum(V(g)$node_type == "group"),
-    ecount(g),
-    sum(E(g)$misconfiguration),
-    round(graph.density(g), 5),
-    components(g, mode = "weak")$no
+    format(vcount(g), big.mark = ","), sum(V(g)$node_type == "human"),
+    sum(V(g)$node_type == "service"), sum(V(g)$node_type == "group"),
+    format(ecount(g), big.mark = ","), sum(E(g)$misconfiguration),
+    sprintf("%.4f", edge_density(g)), components(g, mode = "weak")$no
   )
-)
-
-kable(
-  graph_stats,
-  format    = "html",
-  caption   = "Table 4: Privilege Graph Summary Statistics",
-  col.names = c("Metric", "Value")
 ) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = FALSE,
-    position          = "left",
-    font_size         = 13
-  )
+  house_table(full_width = FALSE)
 ```
 
-The graph's low density — a sparse structure where most principals connect to only a handful of groups — reflects a healthy baseline. The analytical interest lies not in density but in topology: specifically, whether any path exists from low-privilege nodes to the Domain-Admins apex, and how many hops that path requires.
+The graph is sparse: most principals belong to a handful of groups. What matters is whether any chain leads from a low-privilege node to Domain-Admins.
 
-```{r group-hierarchy-viz}
-#| label: group-hierarchy-viz
-#| fig-cap: "Figure 1: NexaCore group hierarchy by privilege tier. Edge color indicates misconfiguration status. Tier 1 (Domain-Admins) sits at the apex; Tier 4 standard groups form the base. The six highlighted edges represent the deliberate misconfigurations embedded in the topology."
+```{r}
+#| label: fig-hierarchy
+#| fig-cap: !expr 'paste0("NexaCore group nesting by declared tier, with Domain-Admins at the top. The ", sum(flagged$member_type == "group"), " highlighted edges are the flagged group-to-group misconfigurations; the other ", sum(flagged$member_type == "service"), " flagged edges are service account memberships and appear in @fig-paths.")'
+#| fig-height: 7
 
-# Subgraph: groups only, for hierarchy visualization
-group_only_nodes <- which(V(g)$node_type == "group")
-g_groups <- induced_subgraph(g, group_only_nodes)
+g_groups <- induced_subgraph(g, which(V(g)$node_type == "group"))
+V(g_groups)$tier_label <- names(tier_colors)[V(g_groups)$tier]
 
-tg_groups <- as_tbl_graph(g_groups) |>
-  mutate(
-    tier_label = case_when(
-      tier == 1 ~ "Tier 1 — Domain",
-      tier == 2 ~ "Tier 2 — Privileged",
-      tier == 3 ~ "Tier 3 — Senior",
-      tier == 4 ~ "Tier 4 — Standard",
-      TRUE      ~ "Unknown"
-    )
-  )
+set.seed(2026)
+hierarchy <- create_layout(g_groups, layout = "sugiyama")
+hierarchy$y <- -hierarchy$y
+# Widen the gap between two neighbours so their incoming edges stay distinct
+hierarchy$x[hierarchy$name == "Backup-Operators"] <- hierarchy$x[hierarchy$name == "Backup-Operators"] - 0.8
+hierarchy$x[hierarchy$name == "Network-Admins"] <- hierarchy$x[hierarchy$name == "Network-Admins"] + 0.3
 
-ggraph(tg_groups, layout = "sugiyama") +
+# Alternate labels below and above along each row so neighbours do not collide
+hierarchy$label_y <- hierarchy$y +
+  ave(hierarchy$x, hierarchy$y, FUN = \(x) ifelse(rank(x) %% 2 == 1, -0.2, 0.2))
+
+ggraph(hierarchy) +
   geom_edge_link(
-    aes(color = misconfiguration, alpha = misconfiguration,
-        width = misconfiguration),
-    arrow = arrow(length = unit(3, "mm"), type = "closed"),
-    end_cap = circle(4, "mm")
+    aes(color = misconfiguration, width = misconfiguration),
+    arrow = arrow(length = unit(2.5, "mm"), type = "closed"),
+    end_cap = circle(3.5, "mm")
   ) +
-  scale_edge_color_manual(
-    values = c("FALSE" = "#AABBCC", "TRUE" = brand_highlight),
-    labels = c("FALSE" = "Standard nesting", "TRUE" = "Misconfiguration"),
-    name   = "Edge type"
-  ) +
-  scale_edge_alpha_manual(values = c("FALSE" = 0.5, "TRUE" = 1.0), guide = "none") +
-  scale_edge_width_manual(values = c("FALSE" = 0.6, "TRUE" = 1.4), guide = "none") +
-  geom_node_point(
-    aes(fill = tier_label),
-    shape = 21, size = 6, color = "white", stroke = 0.5
-  ) +
-  scale_fill_manual(values = tier_colors, name = "Privilege tier") +
-  geom_node_text(
-    aes(label = name),
-    size = 2.6, repel = TRUE, color = brand_text,
-    max.overlaps = 20
-  ) +
-  labs(
-    title    = "NexaCore Group Privilege Hierarchy",
-    subtitle = "Directed edges represent group-to-group nesting; highlighted edges are misconfigurations",
-    caption  = "Source: Synthetic NexaCore AD topology. Layout: Sugiyama hierarchical."
-  ) +
-  theme_graph(base_family = "sans") +
-  theme(
-    plot.title    = element_text(face = "bold", size = 13, color = brand_primary),
-    plot.subtitle = element_text(size = 10, color = "#555555"),
-    plot.caption  = element_text(size = 8, color = "#888888"),
-    legend.position = "bottom"
-  )
+  scale_edge_color_manual(values = c("FALSE" = "#B8C4D0", "TRUE" = brand_highlight),
+                          labels = c("Standard nesting", "Misconfiguration"), name = "Edge type") +
+  scale_edge_width_manual(values = c("FALSE" = 0.5, "TRUE" = 1.4), guide = "none") +
+  geom_node_point(aes(fill = tier_label), shape = 21, size = 6, color = "white") +
+  scale_fill_manual(values = tier_colors, name = "Declared tier") +
+  geom_node_text(aes(y = label_y, label = name), size = 2.7, color = brand_text) +
+  scale_x_continuous(expand = expansion(add = 1.4)) +
+  labs(title = "NexaCore Group Privilege Hierarchy",
+       subtitle = "Arrows point from a member group to the group it belongs to",
+       caption = "Source: synthetic NexaCore AD topology. Layout: Sugiyama hierarchical.") +
+  graph_theme()
 ```
-
 
 ## Privilege Escalation Path Analysis
 
-With the graph constructed, the central question becomes: which principals have a path — through any chain of group memberships — to Domain-Admins? The `igraph` function `all_simple_paths()` enumerates every such path; `shortest_paths()` identifies the minimum-hop route for each reachable principal.
+Which principals have a chain of memberships leading to Domain-Admins? @tbl-reach answers that, separating named administrators from everyone else.
 
-```{r escalation-analysis}
-#| label: escalation-analysis
-
-target_node <- "Domain-Admins"
-target_idx  <- which(V(g)$name == target_node)
-
-# Find all principals (non-group nodes) with any path to Domain-Admins
-principal_nodes <- which(V(g)$node_type %in% c("human", "service"))
-
-# Compute shortest path lengths from every principal to Domain-Admins
-path_lengths <- distances(g, v = principal_nodes, to = target_idx,
-                           mode = "out")
-
-reachable <- tibble(
-  name         = V(g)$name[principal_nodes],
-  node_type    = V(g)$node_type[principal_nodes],
-  department   = V(g)$department[principal_nodes],
-  is_senior    = V(g)$is_senior[principal_nodes],
-  path_length  = as.integer(path_lengths[, 1])
-) |>
-  filter(is.finite(path_length)) |>
-  arrange(path_length, name)
-
-# Summary counts
-reach_summary <- reachable |>
-  count(node_type, name = "reachable_count") |>
-  left_join(
-    users |> count(user_type, name = "total_count"),
-    by = c("node_type" = "user_type")
-  ) |>
-  mutate(
-    pct         = round(reachable_count / total_count * 100, 1),
-    node_type   = str_to_title(node_type)
-  ) |>
-  rename(
-    `Principal Type`    = node_type,
-    `Reachable Count`   = reachable_count,
-    `Total in Env`      = total_count,
-    `% Reachable`       = pct
-  )
-
-kable(
-  reach_summary,
-  format    = "html",
-  caption   = "Table 5: Principals with a Path to Domain-Admins"
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = FALSE,
-    position          = "left",
-    font_size         = 13
-  )
-```
-
-```{r path-length-distribution}
-#| label: path-length-distribution
-#| fig-cap: "Figure 2: Distribution of shortest path lengths to Domain-Admins, by principal type. Principals at path length 1 or 2 represent the most acute risk — they require only one or two membership hops to reach full domain control."
+```{r}
+#| label: tbl-reach
+#| tbl-cap: "Principals with a path to Domain-Admins"
 
 reachable |>
+  mutate(category = case_when(
+    intended_admin ~ "Human, intended administrator",
+    node_type == "human" ~ "Human, unintended",
+    TRUE ~ "Service account"
+  )) |>
+  count(category) |>
   mutate(
-    principal_type = case_when(
-      node_type == "human"   ~ "Human",
-      node_type == "service" ~ "Service",
-      TRUE                   ~ node_type
-    )
+    total = if_else(category == "Service account", n_service, n_human),
+    share = pct(n, total)
   ) |>
-  ggplot(aes(x = path_length, fill = principal_type)) +
-  geom_histogram(binwidth = 1, color = "white", linewidth = 0.3,
-                 position = "dodge") +
-  scale_fill_manual(
-    values = c("Human" = "#4A90D9", "Service" = "#E8A838"),
-    name   = "Principal type"
-  ) +
-  scale_x_continuous(breaks = 1:10) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-  labs(
-    title    = "Shortest Path Length to Domain-Admins",
-    subtitle = "Number of principals by minimum hops required to reach full domain control",
-    x        = "Minimum hops to Domain-Admins",
-    y        = "Number of principals",
-    caption  = "One hop = direct group membership. Each additional hop = one level of group nesting."
-  )
+  house_table(c("Category", "Reach Domain-Admins", "Total in environment", "Share"),
+              full_width = FALSE)
 ```
 
-```{r misconfiguration-detail}
-#| label: misconfiguration-detail
+```{r}
+#| label: fig-hops
+#| fig-cap: "Shortest path length to Domain-Admins. Every principal shown holds Domain Admin rights if its credentials are compromised; a longer path means the exposure is harder to see in a direct membership report."
 
-misc_edges <- memberships |>
-  filter(misconfiguration == "True") |>
+reachable |>
+  mutate(category = case_when(
+    intended_admin ~ "Human (intended admin)",
+    node_type == "human" ~ "Human",
+    TRUE ~ "Service"
+  )) |>
+  count(path_length, category) |>
+  ggplot(aes(path_length, n, fill = category)) +
+  geom_col(position = position_dodge(preserve = "single"), width = 0.8) +
+  geom_text(aes(label = n), position = position_dodge(width = 0.8, preserve = "single"),
+            vjust = -0.4, size = 3.3) +
+  scale_fill_manual(values = c("Human" = "#4A90D9", "Service" = "#E8A838",
+                               "Human (intended admin)" = "#9AA5B1"), name = NULL) +
+  scale_x_continuous(breaks = seq_len(max(reachable$path_length))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Shortest Path Length to Domain-Admins",
+       x = "Minimum hops to Domain-Admins", y = "Number of principals",
+       caption = "One hop is a direct membership. Each further hop is one level of nesting.")
+```
+
+The flagged misconfigurations are listed in @tbl-misconfig. Each has a plausible origin story.
+
+```{r}
+#| label: tbl-misconfig
+#| tbl-cap: "Misconfiguration edges"
+
+memberships |>
+  filter(misconfiguration) |>
+  arrange(misconfig_id) |>
+  transmute(misconfig_id, member_name, str_to_title(member_type), group_name, notes) |>
+  house_table(c("ID", "Principal / group", "Type", "Nested into", "Origin"))
+```
+
+@tbl-paths traces one representative account for each senior or project group that reaches Domain-Admins, plus each flagged service account. The accounts are selected by rule, not by name.
+
+```{r}
+#| label: tbl-paths
+#| tbl-cap: "Representative shortest escalation paths"
+
+reaching_t3 <- effective_tier(g) |>
+  filter(node_type == "group", declared_tier == 3, is.finite(hops)) |>
+  arrange(name)
+
+representatives <- character()
+for (grp in reaching_t3$name) {
+  candidates <- memberships |>
+    filter(group_name == grp, member_name %in% exp_human$name,
+           !member_name %in% representatives) |>
+    left_join(select(users, member_name = username, is_senior), by = join_by(member_name)) |>
+    arrange(desc(is_senior), member_name)
+  representatives <- c(representatives, head(candidates$member_name, 1))
+}
+representatives <- c(representatives, flagged$from[flagged$member_type == "service"])
+
+path_table <- users |>
+  filter(username %in% representatives) |>
+  arrange(match(username, representatives)) |>
   transmute(
-    principal   = member_name,
-    type        = str_to_title(member_type),
-    nested_into = group_name,
-    origin      = iconv(substr(notes, 1, 80),
-                        from = "UTF-8", to = "ASCII", sub = "-")
+    account = paste0(username, " (", if_else(user_type == "human", title, "service"), ")"),
+    path = map_chr(username, \(n) shortest_path_string(g, n)),
+    hops = str_count(path, "->")
   )
 
-kable(
-  misc_edges,
-  format    = "html",
-  caption   = "Table 6: The Six Misconfiguration Edges",
-  col.names = c("Principal / Group", "Type", "Nested Into", "Origin")
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
+house_table(path_table, c("Account", "Shortest path", "Hops"))
 ```
 
-```{r escalation-path-traces}
-#| label: escalation-path-traces
+`r humans_via_t3` of the `r nrow(exp_human)` exposed people can only reach Domain-Admins through a Tier 3 senior or project group. `r code_list(setdiff(exp_human$name, names(which(all_paths_cross_tier(g, exp_human$name, 3)))))` also has a direct membership in a Tier 2 group. `r if (svc_via_t3 == 0) "No" else svc_via_t3` service account path crosses Tier 3: those accounts sit directly in Tier 2 groups.
 
-# Trace the shortest path for a named principal
-trace_path <- function(graph, from_name, to_name = "Domain-Admins") {
-  from_idx <- which(V(graph)$name == from_name)
-  to_idx   <- which(V(graph)$name == to_name)
-  if (length(from_idx) == 0 || length(to_idx) == 0) return(NULL)
-  sp <- shortest_paths(graph, from = from_idx, to = to_idx,
-                       mode = "out", output = "vpath")
-  if (length(sp$vpath[[1]]) == 0) return(NULL)
-  V(graph)$name[sp$vpath[[1]]]
-}
+Standard (non-senior) staff are exposed too: `r nrow(exp_standard)` of them, all members of `PRJ-DataPlatform`, a cross-department project group nested into `DevSecOps-Privileged`. A project membership that looks harmless inherits the M2 misconfiguration.
 
-# Four illustrative paths using confirmed-reachable principals:
-# Finance senior (aeriksson), RD Lead (jscott), Executive senior (fmoore),
-# and two service accounts
-path_finance_senior  <- trace_path(g, "aeriksson")
-path_rd_lead         <- trace_path(g, "jscott")
-path_exec_senior     <- trace_path(g, "fmoore")
-path_svc_reporting   <- trace_path(g, "svc-reporting")
-path_svc_pentest     <- trace_path(g, "svc-pentest")
+`r nrow(svc_two_hops)` service accounts reach Domain-Admins in two hops, and `r length(svc_two_hops_design)` of those do so through memberships nobody has flagged. The section on [declared and effective tier](#sec-effective-tier) returns to them.
 
-# Format paths for display
-format_path <- function(path_vec, label) {
-  if (is.null(path_vec)) return(NULL)
-  tibble(
-    Scenario = label,
-    Path     = paste(path_vec, collapse = " -> "),
-    Hops     = length(path_vec) - 1
-  )
-}
+Real directories often give a principal more than one route. `r sum(multiplicity$n_paths > 1)` principals here have more than one, so removing a single edge does not necessarily remove their access.
 
-path_table <- bind_rows(
-  format_path(path_finance_senior, "Finance Director (aeriksson) -> Domain-Admins"),
-  format_path(path_rd_lead,        "RD Lead (jscott) -> Domain-Admins"),
-  format_path(path_exec_senior,    "Executive Senior (fmoore) -> Domain-Admins"),
-  format_path(path_svc_reporting,  "svc-reporting -> Domain-Admins"),
-  format_path(path_svc_pentest,    "svc-pentest -> Domain-Admins")
+```{r}
+#| label: tbl-multiplicity
+#| tbl-cap: "Number of distinct paths to Domain-Admins per reachable principal"
+
+multiplicity |>
+  count(n_paths, name = "principals") |>
+  house_table(c("Distinct paths", "Principals"), full_width = FALSE)
+```
+
+```{r}
+#| label: fig-paths
+#| fig-cap: "Full privilege graph with escalation paths emphasized. Labels mark groups on a shortest path and the representative accounts from @tbl-paths."
+#| fig-height: 9
+
+on_path <- unique(unlist(lapply(exposed$name, \(n) unlist(geodesics(g, n)))))
+
+g_full <- g
+V(g_full)$category <- case_when(
+  V(g)$node_type == "human" ~ "Human",
+  V(g)$node_type == "service" ~ "Service",
+  TRUE ~ names(tier_colors)[V(g)$tier]
+)
+V(g_full)$emphasis <- V(g)$name %in% c(on_path, TARGET)
+V(g_full)$label <- if_else(
+  V(g)$name %in% representatives | (V(g_full)$emphasis & V(g)$node_type == "group"),
+  V(g)$name, ""
 )
 
-kable(
-  path_table,
-  format    = "html",
-  caption   = "Table 7: Illustrative Shortest Escalation Paths to Domain-Admins",
-  col.names = c("Scenario", "Path", "Hops")
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
-```
-<br/>
-The paths in Table 7 are the document's central finding. Every escalation route runs through a senior or manager-tier group -- the misconfigurations do not surface from the base of the org chart but from the middle of it. A Finance Director whose AD membership looks entirely appropriate reaches Domain-Admins in four hops because `Finance-Managers` was nested into `Backup-Operators` in 2019 and never removed. The `svc-reporting` service account reaches the same destination in two hops, making it the most acute single-account risk in the environment.
-
-```{r escalation-subgraph-viz}
-#| label: escalation-subgraph-viz
-#| fig-cap: "Figure 3: Privilege graph with shortest escalation paths highlighted. Nodes are colored by principal type (human, service) or group tier. Labeled nodes appear on at least one confirmed shortest path to Domain-Admins."
-#| fig-height: 8
-
-# Build a subgraph for visualization: all nodes involved in any escalation path
-reachable_names <- reachable$name
-da_path_nodes <- unique(c(
-  path_finance_senior, path_rd_lead, path_exec_senior,
-  path_svc_reporting, path_svc_pentest
-))
-
-# Color nodes for the visualization
-node_color_map <- function(node_type, tier) {
-  case_when(
-    node_type == "human"   ~ "Human",
-    node_type == "service" ~ "Service",
-    tier == 1              ~ "Tier 1 — Domain",
-    tier == 2              ~ "Tier 2 — Privileged",
-    tier == 3              ~ "Tier 3 — Senior",
-    TRUE                   ~ "Tier 4 — Standard"
-  )
-}
-
-tg_full <- as_tbl_graph(g) |>
-  mutate(
-    color_cat   = node_color_map(node_type, tier),
-    on_path     = name %in% da_path_nodes,
-    node_size   = case_when(
-      name == "Domain-Admins" ~ 5.5,
-      on_path                 ~ 4.5,
-      TRUE                    ~ 2.5
-    ),
-    node_alpha  = if_else(on_path, 1.0, 0.4)
-  )
-
-ggraph(tg_full, layout = "fr") +
+set.seed(2026)
+ggraph(g_full, layout = "fr") +
   geom_edge_link(
-    aes(
-      color = misconfiguration,
-      alpha = misconfiguration,
-      width = misconfiguration
-    ),
-    arrow   = arrow(length = unit(2.5, "mm"), type = "closed"),
-    end_cap = circle(3, "mm")
+    aes(color = misconfiguration, width = misconfiguration, alpha = misconfiguration),
+    arrow = arrow(length = unit(2, "mm"), type = "closed"), end_cap = circle(2.5, "mm")
   ) +
-  scale_edge_color_manual(
-    values = c("FALSE" = "#CCCCCC", "TRUE" = brand_highlight),
-    labels = c("FALSE" = "Standard edge", "TRUE" = "Misconfiguration"),
-    name   = "Edge type"
-  ) +
-  scale_edge_alpha_manual(values = c("FALSE" = 0.3, "TRUE" = 1.0), guide = "none") +
-  scale_edge_width_manual(values = c("FALSE" = 0.3, "TRUE" = 1.2), guide = "none") +
-  geom_node_point(
-    aes(fill = color_cat, size = node_size, alpha = node_alpha),
-    shape = 21, color = "white", stroke = 0.4
-  ) +
-  scale_fill_manual(values = tier_colors, name = "Node type / tier") +
-  scale_size_identity() +
-  scale_alpha_identity() +
-  geom_node_text(
-    aes(label = if_else(on_path | name == "Domain-Admins", name, "")),
-    size = 2.8, repel = TRUE, color = brand_text,
-    max.overlaps = 30
-  ) +
-  labs(
-    title    = "NexaCore Privilege Graph — Escalation Paths Highlighted",
-    subtitle = "Labeled nodes appear on at least one shortest path to Domain-Admins",
-    caption  = "Layout: Fruchterman-Reingold force-directed. Highlighted edges are misconfigurations."
-  ) +
-  theme_graph(base_family = "sans") +
-  theme(
-    plot.title    = element_text(face = "bold", size = 13, color = brand_primary),
-    plot.subtitle = element_text(size = 10, color = "#555555"),
-    plot.caption  = element_text(size = 8, color = "#888888"),
-    legend.position = "bottom"
-  )
+  scale_edge_color_manual(values = c("FALSE" = "#BBBBBB", "TRUE" = brand_highlight),
+                          labels = c("Standard edge", "Misconfiguration"), name = "Edge type") +
+  scale_edge_width_manual(values = c("FALSE" = 0.3, "TRUE" = 1.3), guide = "none") +
+  scale_edge_alpha_manual(values = c("FALSE" = 0.45, "TRUE" = 1), guide = "none") +
+  geom_node_point(aes(fill = category, size = emphasis, alpha = emphasis),
+                  shape = 21, color = "white", stroke = 0.4) +
+  scale_fill_manual(values = tier_colors, name = "Node type / declared tier",
+                    guide = guide_legend(override.aes = list(size = 4, alpha = 1))) +
+  scale_size_manual(values = c("FALSE" = 2.2, "TRUE" = 4.5), guide = "none") +
+  scale_alpha_manual(values = c("FALSE" = 0.35, "TRUE" = 1), guide = "none") +
+  geom_node_label(aes(label = label, filter = label != ""), size = 2.7, repel = TRUE,
+                  color = brand_text, label.size = 0, fill = alpha("white", 0.75),
+                  max.overlaps = Inf) +
+  labs(title = "NexaCore Privilege Graph",
+       subtitle = "Enlarged nodes lie on an unintended shortest path to Domain-Admins",
+       caption = "Layout: Fruchterman-Reingold. Highlighted edges are misconfigurations.") +
+  graph_theme()
 ```
 
+## Chokepoints and Critical Nodes
 
+To find the groups that carry escalation, count only paths that run from a principal to Domain-Admins. For each group, @tbl-carriers gives the number of exposed principals whose shortest paths pass through it, splitting the credit when a principal has several equally short paths.
 
-## Centrality & Critical Nodes
+```{r}
+#| label: tbl-carriers
+#| tbl-cap: "Escalation carriers: unintended principals whose shortest paths pass through each group"
 
-Not all nodes in the privilege graph carry equal weight. Betweenness centrality measures how often a node lies on the shortest path between other node pairs — in this context, it identifies which groups serve as critical connectors through which most escalation routes pass. Removing or hardening a high-betweenness group disrupts the greatest number of paths simultaneously.
+carrier_table <- carriers |>
+  left_join(select(groups, group = group_name, tier, description), by = join_by(group)) |>
+  transmute(group, tier, carried = round(carried, 1),
+            share = pct(carried, nrow(exposed)), description)
 
-```{r centrality-analysis}
-#| label: centrality-analysis
-
-# Compute betweenness centrality (normalized)
-betweenness_scores <- betweenness(g, directed = TRUE, normalized = TRUE)
-
-centrality_df <- tibble(
-  name       = V(g)$name,
-  node_type  = V(g)$node_type,
-  tier       = V(g)$tier,
-  betweenness = betweenness_scores
-) |>
-  filter(node_type == "group") |>
-  left_join(groups |> select(group_name, description),
-            by = c("name" = "group_name")) |>
-  arrange(desc(betweenness)) |>
-  mutate(
-    tier_label   = case_when(
-      tier == 1 ~ "Tier 1",
-      tier == 2 ~ "Tier 2",
-      tier == 3 ~ "Tier 3",
-      tier == 4 ~ "Tier 4",
-      TRUE      ~ "Unknown"
-    ),
-    betweenness_fmt = round(betweenness * 100, 3)
-  )
-
-# Top 12 groups by betweenness
-top_central <- centrality_df |>
-  slice_head(n = 12) |>
-  select(name, tier_label, betweenness_fmt, description) |>
-  rename(
-    Group           = name,
-    Tier            = tier_label,
-    `Betweenness (×100)` = betweenness_fmt,
-    Description     = description
-  )
-
-kable(
-  top_central,
-  format    = "html",
-  caption   = "Table 8: Top 12 Groups by Betweenness Centrality (Normalized)"
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  ) |>
-  row_spec(1:2, background = "#FFF0F0")
+house_table(carrier_table,
+            c("Group", "Declared tier", "Principals carried", "Share of exposed", "Description")) |>
+  row_spec(which(carrier_table$carried == max(carrier_table$carried)), background = "#FFF0F0")
 ```
 
-```{r centrality-viz}
-#| label: centrality-viz
-#| fig-cap: "Figure 4: Group betweenness centrality ranked. Groups at the top of this chart are the chokepoints of NexaCore's privilege graph — remediating their nesting relationships yields the greatest reduction in escalation exposure."
+```{r}
+#| label: fig-carriers
+#| fig-cap: "Escalation carriers ranked. The counts overlap, because one path passes through several groups."
 
-centrality_df |>
-  slice_head(n = 15) |>
-  mutate(name = fct_reorder(name, betweenness)) |>
-  ggplot(aes(x = betweenness * 100, y = name, fill = tier_label)) +
+carrier_table |>
+  mutate(group = fct_reorder(group, carried), tier_label = names(tier_colors)[tier]) |>
+  ggplot(aes(carried, group, fill = tier_label)) +
   geom_col(width = 0.7) +
-  scale_fill_manual(
-    values = c(
-      "Tier 1" = brand_highlight,
-      "Tier 2" = brand_accent,
-      "Tier 3" = brand_secondary,
-      "Tier 4" = "#8899AA"
-    ),
-    name = "Privilege tier"
-  ) +
-  scale_x_continuous(expand = expansion(mult = c(0, 0.05))) +
-  labs(
-    title    = "Group Betweenness Centrality — Top 15",
-    subtitle = "Higher score = more escalation paths pass through this group",
-    x        = "Normalized betweenness centrality (×100)",
-    y        = NULL,
-    caption  = "Betweenness normalized to [0, 1]; multiplied by 100 for readability."
-  )
+  geom_text(aes(label = carried), hjust = -0.2, size = 3.3) +
+  scale_fill_manual(values = tier_colors, name = "Declared tier") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(title = "Escalation Carriers", x = "Exposed principals carried", y = NULL)
 ```
 
-`Backup-Operators` and `IT-Admins` emerge as the two most central nodes in the privilege graph — a finding that follows directly from the misconfiguration architecture. The 2019 data export project that nested `Finance-Managers` into `Backup-Operators` did not just create a single privilege escalation path; it made `Backup-Operators` the critical junction through which every Finance department escalation route passes. Any remediation strategy that does not address `Backup-Operators` first is working around the most acute exposure.
+`r top_carrier` carries `r carriers$carried[1]` of the `r nrow(exposed)` unintended paths, followed closely by `r carriers$group[2]` with `r carriers$carried[2]`. The minimum cut is `r nrow(cut_edges)` edges: `r combine_words(paste0("\x60", cut_edges$from, " -> ", cut_edges$to, "\x60"))`. Removing those nestings would end every unintended path. It would also remove the access of administrators who depend on them, so they would need a sanctioned replacement. The cut considers only nestings between groups, not individual memberships.
 
+Ordinary betweenness centrality, computed over all pairs of nodes, was set aside. Most shortest paths in this graph run from users toward department and all-staff groups, so it ranks `r betweenness_global$name[1]`, which has no path to Domain-Admins, first (@tbl-betweenness).
 
+```{r}
+#| label: tbl-betweenness
+#| tbl-cap: "For contrast: top five groups by all-pairs betweenness centrality"
+
+betweenness_global |>
+  slice_head(n = 5) |>
+  mutate(score = sprintf("%.3f", score * 100),
+         reaches = if_else(is.finite(hops_to_target(g, name)), "Yes", "No")) |>
+  select(name, score, reaches) |>
+  house_table(c("Group", "Betweenness (×100)", "Reaches Domain-Admins"), full_width = FALSE)
+```
+
+## Declared Tier and Effective Tier {#sec-effective-tier}
+
+Anything that reaches Domain-Admins is, in effect, Tier 0, whatever its label says. @tbl-mismatch lists every group declared Tier 2, 3 or 4, and every principal who is not a named administrator, that reaches Domain-Admins, with the first edge of its shortest path.
+
+```{r}
+#| label: tbl-mismatch
+#| tbl-cap: "Declared tier against effective tier"
+
+mismatch |>
+  transmute(name, str_to_title(node_type),
+            declared = replace_na(as.character(declared_tier), "none"),
+            effective_tier, hops, first_edge) |>
+  house_table(c("Node", "Type", "Declared tier", "Effective tier", "Hops", "First edge")) |>
+  scroll_box(height = "420px")
+```
+
+The rule needs no misconfiguration labels. It surfaces `Backup-Operators -> IT-Admins`, `Network-Admins -> IT-Admins` and `IT-Admins -> Domain-Admins`, none of which is flagged in the data, along with `r nrow(residual_svc)` service accounts whose domain-level access looks routine in the source records. A database sync agent or a data loss prevention agent with Domain Admin rights would be a serious finding in a real review.
+
+The rule has limits. It is reachability compared with a declared label, so it reports sanctioned and unsanctioned access alike. Deciding which is which needs a list of intended administrators, supplied here by an `intended_admin` field.
 
 ## Blast Radius Assessment
 
-Betweenness centrality identifies critical connectors. Blast radius quantifies direct exposure: for each misconfiguration edge, how many distinct principals gain a path to Domain-Admins *through that specific edge* that they would not have otherwise?
+For each flagged edge, the single-edge radius is the number of principals who lose their path if only that edge is removed. The sequential column removes edges one at a time, always taking the largest remaining reduction.
 
-```{r blast-radius}
-#| label: blast-radius
+```{r}
+#| label: tbl-blast
+#| tbl-cap: "Blast radius per misconfiguration edge"
 
-# Blast radius pre-computed via BFS on full adjacency graph (see data/blast_radius.csv).
-# For each misconfiguration edge: principals losing their Domain-Admins path if removed.
-blast_results <- read_csv("data/blast_radius.csv", show_col_types = FALSE)
-
-kable(
-  blast_results,
-  format    = "html",
-  caption   = "Table 9: Blast Radius per Misconfiguration Edge",
-  col.names = c("Misconfiguration Edge", "Member Type", "Principals Exposed", "Notes")
-) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
+blast |>
+  arrange(order) |>
+  transmute(misconfig_id, edge, str_to_title(member_type), single, order, marginal,
+            still_reachable) |>
+  house_table(c("ID", "Edge", "Member type", "Single-edge radius", "Sequential order",
+                "Marginal removed", "Principals still reachable"))
 ```
 
-```{r blast-radius-viz}
-#| label: blast-radius-viz
-#| fig-cap: "Figure 5: Blast radius by misconfiguration edge. The Finance-Managers → Backup-Operators edge dominates because it exposes the entire Finance department senior group — the largest manager cohort in the org."
+The single-edge radii overlap. They add to `r sum(blast$single)`, but only `r n_dependent` distinct principals depend on the flagged edges. Removing M1 alone takes the path away from `r m1$single` principals: `r combine_words(paste(m1_by_dept$n, "from", m1_by_dept$department))`.
 
-blast_results |>
-  mutate(
-    edge_disp = str_replace(edge_label, " -> ", "\n-> "),
-    edge_disp = fct_reorder(edge_disp, n_exposed)
-  ) |>
-  ggplot(aes(x = n_exposed, y = edge_disp, fill = member_type)) +
-  geom_col(width = 0.65) +
-  scale_fill_manual(
-    values = c("Group" = brand_accent, "Service" = "#E8A838"),
-    name   = "Member type"
-  ) +
-  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
-  geom_text(
-    aes(label = n_exposed),
-    hjust = -0.3, size = 3.5, color = brand_text
-  ) +
-  labs(
-    title    = "Blast Radius by Misconfiguration Edge",
-    subtitle = "Principals who lose their path to Domain-Admins if the edge is removed",
-    x        = "Principals losing Domain-Admin reachability",
-    y        = NULL,
-    caption  = "Blast radius = baseline reachable count minus reachable count after edge removal."
-  )
+```{r}
+#| label: fig-blast
+#| fig-cap: "Single-edge and sequential blast radius. An edge with a large single-edge radius can add nothing once an earlier fix is in place."
+
+blast |>
+  mutate(edge_label = fct_reorder(paste(misconfig_id, str_replace(edge, " -> ", "\n-> ")), -order)) |>
+  select(edge_label, `Single edge` = single, `Sequential marginal` = marginal) |>
+  pivot_longer(-edge_label, names_to = "measure", values_to = "n") |>
+  mutate(measure = factor(measure, c("Sequential marginal", "Single edge"))) |>
+  ggplot(aes(n, edge_label, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.7) +
+  geom_text(aes(label = n), position = position_dodge(width = 0.75), hjust = -0.3, size = 3.3) +
+  scale_fill_manual(values = c("Single edge" = "#AAB4C3", "Sequential marginal" = brand_accent),
+                    name = NULL, breaks = c("Single edge", "Sequential marginal")) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Blast Radius by Misconfiguration Edge", x = "Principals losing their path", y = NULL)
 ```
-
-
 
 ## Remediation Prioritization
 
-The graph analysis produces a natural remediation ordering: address the misconfigurations with the highest blast radius first, weighted by the operational complexity of removal. Table 10 translates the findings into a prioritized backlog.
+@tbl-remediation orders the flagged items by sequential marginal reduction, then lists the residual items the graph surfaced without a flag. Effort ratings are judgments, not results of the analysis.
 
-```{r remediation-backlog}
-#| label: remediation-backlog
+```{r}
+#| label: tbl-remediation
+#| tbl-cap: "Prioritized remediation backlog"
 
-remediation <- tribble(
-  ~priority, ~misconfiguration,                  ~remediation_action,
-  ~blast_radius, ~effort, ~owner,
-
-  1L, "Finance-Managers -> Backup-Operators",
-  "Remove Finance-Managers from Backup-Operators. Create dedicated SVC-FinExport group with scoped share access if data export capability is still required.",
-  NA_integer_, "Low", "IT / IAM",
-
-  2L, "svc-reporting -> IT-Admins",
-  "Remove svc-reporting from IT-Admins. Provision a dedicated SVC-BackupShare group with minimum required NTFS permissions. Update service account documentation.",
-  NA_integer_, "Low", "IT / SysAdmin",
-
-  3L, "Executive-Staff -> Finance-Managers",
-  "Remove Executive-Staff from Finance-Managers. Provision read-only access to Finance board reporting dashboards via application-level role, not AD group nesting.",
-  NA_integer_, "Medium", "IT / Business",
-
-  4L, "DevSecOps-Privileged -> Security-Admins",
-  "Scope DevSecOps-Privileged to GPO read-only on specific OUs only. Remove Security-Admins nesting. Validate that no active pipeline jobs require full Security-Admins scope.",
-  NA_integer_, "Medium", "IT / DevSecOps",
-
-  5L, "IT-Senior -> Network-Admins",
-  "Remove IT-Senior from Network-Admins. Temporary access was granted during 2023 staffing gap. Verify no active IT-Senior staff require network device configuration access.",
-  NA_integer_, "Low", "IT",
-
-  6L, "svc-pentest -> Network-Admins",
-  "Disable or delete svc-pentest immediately. Account has no active use case. If future pentest engagements require AD credentials, provision time-bound accounts per engagement.",
-  NA_integer_, "Low", "IT / Security"
+actions <- tribble(
+  ~misconfig_id, ~action, ~effort, ~owner,
+  "M1", "Remove Finance-Managers from Backup-Operators. If the data export is still needed, create a dedicated SVC-FinExport group with scoped share access.", "Low", "IT / IAM",
+  "M2", "Remove DevSecOps-Privileged from Security-Admins and grant read-only GPO rights on specific OUs. Confirm no pipeline job needs the full scope.", "Medium", "IT / DevSecOps",
+  "M3", "Remove IT-Senior from Network-Admins. Confirm no current IT-Senior member needs network device configuration.", "Low", "IT",
+  "M4", "Remove Executive-Staff from Finance-Managers and give board reporting access through an application role. Worth doing for least privilege even where its marginal reduction is zero.", "Medium", "IT / Business",
+  "M5", "Remove svc-reporting from IT-Admins and provision a dedicated SVC-ReportingShare group with the minimum NTFS permissions.", "Low", "IT / SysAdmin",
+  "M6", "Disable or delete svc-pentest. Issue time-bound accounts for future engagements.", "Low", "IT / Security"
 )
 
-# Attach blast radius from earlier computation
-remediation <- remediation |>
-  left_join(
-    blast_results |> select(edge_label, n_exposed),
-    by = c("misconfiguration" = "edge_label")
-  ) |>
-  mutate(blast_radius = n_exposed) |>
-  select(-n_exposed)
+direct_backup <- memberships |>
+  filter(group_name == "Backup-Operators", member_name %in% residual_human$name)
+svc_member <- memberships |> filter(member_name %in% residual_svc$name)
 
-kable(
-  remediation |> select(priority, misconfiguration, remediation_action, effort, owner),
-  format    = "html",
-  caption   = "Table 10: Prioritized Remediation Backlog",
-  col.names = c("Priority", "Misconfiguration", "Remediation Action", "Effort", "Owner")
+residual_items <- list(
+  list("R1", "Backup-Operators", "IT-Admins", "High",
+       "Replace the backup agents' IT-Admins nesting with rights scoped to backup operations.", "IT / SysAdmin"),
+  list("R2", "Network-Admins", "IT-Admins", "Medium",
+       "Delegate network administration without IT-Admins membership.", "IT / Network"),
+  list("R3", "IT-Admins", "Domain-Admins", "High",
+       "Separate server and workstation administration from domain administration.", "IT / IAM"),
+  list("R4", direct_backup$member_name, direct_backup$group_name, "Low",
+       "Remove the direct Backup-Operators membership.", "IT"),
+  list("R5", svc_member$member_name, svc_member$group_name, "High",
+       "Give each service account a dedicated, least-privilege group.", "IT / Security")
 ) |>
-  kable_styling(
-    bootstrap_options = c("striped", "hover", "condensed"),
-    full_width        = TRUE,
-    position          = "left",
-    font_size         = 13
-  )
+  map(\(x) tibble(
+    id = x[[1]],
+    edge = if (x[[1]] == "R5") paste(length(x[[2]]), "service account memberships")
+           else paste(x[[2]], "->", x[[3]], collapse = "; "),
+    effort = x[[4]], action = x[[5]], owner = x[[6]],
+    marginal = sum(!exposed_by_edge(g_fixed, x[[2]], x[[3]]) %in% intended$name)
+  )) |>
+  list_rbind()
+
+backlog <- bind_rows(
+  blast |>
+    arrange(order) |>
+    left_join(actions, by = join_by(misconfig_id)) |>
+    select(id = misconfig_id, edge, single, marginal, effort, action, owner),
+  residual_items
+) |>
+  mutate(priority = row_number(), single = replace_na(as.character(single), "-"))
+
+backlog |>
+  select(priority, id, edge, single, marginal, action, effort, owner) |>
+  house_table(c("Priority", "ID", "Item", "Single-edge radius", "Marginal removed",
+                "Remediation action", "Effort", "Owner")) |>
+  pack_rows("Flagged misconfigurations (sequential order)", 1, n_misc) |>
+  pack_rows("Residual items (each measured alone, after all flagged fixes)", n_misc + 1, nrow(backlog))
 ```
 
-All six remediations are operationally straightforward. None requires an application change, a vendor engagement, or a significant infrastructure modification. The highest-effort items — the Executive-Staff and DevSecOps-Privileged nestings — require stakeholder coordination rather than technical complexity. The remaining four are single group membership removals that an IAM engineer can execute and verify in under an hour each.
+```{r}
+#| label: fig-effort
+#| fig-cap: "Effort against exposure removed. Circles are flagged misconfigurations; triangles are residual items, each measured after all flagged fixes. Effort ratings are assumptions."
 
-The absence of technical complexity is itself a governance finding. These misconfigurations persisted not because they were hard to fix, but because no process existed to detect them. A quarterly privilege graph analysis — automatable with the R code in this document — would have surfaced each of them before they accumulated into a coherent escalation chain.
+backlog |>
+  mutate(
+    effort = factor(effort, c("Low", "Medium", "High"), ordered = TRUE),
+    kind = if_else(str_starts(id, "M"), "Flagged", "Residual")
+  ) |>
+  mutate(x = as.integer(effort) + 0.14 * (row_number() - (n() + 1) / 2),
+         .by = c(effort, marginal)) |>
+  ggplot(aes(x, marginal, shape = kind, color = kind)) +
+  geom_point(size = 4) +
+  geom_text_repel(aes(label = id), size = 3.6, box.padding = 0.5, seed = 2026,
+                  show.legend = FALSE) +
+  scale_x_continuous(breaks = 1:3, labels = c("Low", "Medium", "High"), limits = c(0.6, 3.4)) +
+  scale_shape_manual(values = c(Flagged = 16, Residual = 17), name = NULL) +
+  scale_color_manual(values = c(Flagged = brand_accent, Residual = brand_highlight), name = NULL) +
+  labs(title = "Effort versus Exposure", x = "Estimated effort", y = "Principals removed")
+```
 
+Most flagged items are single membership removals. M2 and M4 also need a replacement way to grant the access people actually use. None is technically hard, which suggests they persisted because no process looked for them.
+
+### What the backlog does not fix
+
+After all `r n_misc` flagged fixes, `r nrow(residual)` principals still reach Domain-Admins: `r nrow(intended)` named administrators, `r nrow(residual_svc)` service accounts and `r nrow(residual_human)` other person.
+
+```{r}
+#| label: tbl-residual
+#| tbl-cap: "Principals that still reach Domain-Admins after every flagged fix"
+
+residual |>
+  transmute(
+    name,
+    status = if_else(intended_admin, "Intended administrator", "Unintended"),
+    path = map_chr(name, \(n) shortest_path_string(g_fixed, n))
+  ) |>
+  arrange(desc(status), name) |>
+  house_table(c("Principal", "Status", "Shortest remaining path"))
+```
+
+## Membership Edge List
+
+::: {.callout-note collapse="true"}
+## All membership edges (filterable)
+
+```{r}
+#| label: edge-list
+#| echo: false
+
+table_font <- "Roboto, Helvetica, Arial, sans-serif"
+
+memberships |>
+  left_join(select(groups, group_name, tier), by = join_by(group_name)) |>
+  transmute(member_name, member_type, group_name, tier,
+            misconfiguration = if_else(misconfiguration, "Yes", "No")) |>
+  reactable(
+    searchable = TRUE, filterable = TRUE, striped = TRUE, highlight = TRUE, compact = TRUE,
+    defaultPageSize = 15, showPageSizeOptions = TRUE, pageSizeOptions = c(10, 15, 25, 50),
+    columns = list(
+      member_name = colDef(name = "Member", minWidth = 160),
+      member_type = colDef(name = "Member type"),
+      group_name = colDef(name = "Member of", minWidth = 160),
+      tier = colDef(name = "Parent tier"),
+      misconfiguration = colDef(name = "Misconfiguration")
+    ),
+    theme = reactableTheme(
+      borderColor = "#dfe2e5", stripedColor = "#f6f8fa",
+      style = list(fontSize = "13px", fontFamily = table_font),
+      searchInputStyle = list(width = "100%")
+    )
+  )
+```
+:::
 
 ## On Methodological Validity: Does This Generalize?
 
-A reasonable objection to this analysis is that its findings are predetermined. The misconfigurations were planted deliberately, so naturally the graph found them. A skeptical reader might ask whether the method would surface anything in a real environment where no such deliberate design exists.
+A fair objection is that planted misconfigurations will naturally be found. Three checks bear on it, with limits.
 
-The answer requires separating two questions that the objection conflates: whether the findings were anticipated, and whether the method is capable of finding unanticipated ones. They are different questions.
+**Remove the planted edges.** With the `r n_misc` flagged edges deleted, `r nrow(residual_unintended)` unintended principals still reach Domain-Admins (@tbl-residual). The clean topology is therefore not clean. @tbl-counterfactual shows which groups carry what remains, and @tbl-counterfactual-mismatch the groups whose label still understates their access.
 
-The misconfigurations in NexaCore's topology were designed to be realistic — each has a documented origin story drawn from patterns that appear routinely in enterprise AD environments. But the graph analysis did not find them because they were designed to be findable. It found them because they produce measurable structural signatures: short paths between low-privilege and high-privilege nodes, elevated betweenness centrality at the connector groups, non-trivial reachability sets from principals whose direct memberships appear benign. Those signatures would appear in any topology containing equivalent patterns, regardless of whether any analyst anticipated them.
+```{r}
+#| label: tbl-counterfactual
+#| tbl-cap: "Escalation carriers with all flagged edges removed"
 
-The more useful framing is to ask what the algorithm would return on a clean topology. If NexaCore's AD contained no misconfigurations — if every group nesting was appropriate and no stale memberships existed — the output would be: `distances()` returns `Inf` for every standard principal, the reachable set contains only accounts that are explicitly and intentionally privileged, and betweenness centrality concentrates entirely on Tier 1 and Tier 2 groups with no anomalous connectors at Tier 3. The algorithm produces a null result correctly. That null result is itself a governance artifact — evidence that the topology is clean at the time of analysis. The method works in both directions.
+escalation_carriers(g_fixed) |>
+  mutate(carried = round(carried, 1)) |>
+  house_table(c("Group", "Principals carried"), full_width = FALSE)
+```
 
-Real-world AD environments present the analysis with more complexity than NexaCore's synthetic topology, not less. Production environments accumulate years of organic group nesting across reorganizations, acquisitions, and personnel changes. They contain groups whose original purpose is undocumented and whose membership has not been reviewed since creation. They contain service accounts provisioned for projects that no longer exist. They contain nested groups created by administrators who have since left the organization. Each of these patterns creates exactly the structural signatures the graph analysis is designed to detect. The method does not become less applicable as the environment becomes messier; it becomes more necessary.
+```{r}
+#| label: tbl-counterfactual-mismatch
+#| tbl-cap: "Groups whose declared tier still understates their access with all flagged edges removed"
 
-One practical consideration for production deployments deserves acknowledgment. The analysis here operates on a complete, clean edge list. Extracting an equivalent dataset from a real AD environment requires appropriate tooling — `Get-ADGroupMember` with recursion disabled (to capture direct memberships for the graph to traverse), or dedicated identity governance platforms that export the membership graph directly. The extraction step introduces its own governance considerations around data sensitivity. But that is an implementation question, not a methodological one. The graph, once constructed from accurate source data, will find what is there.
+tier_mismatch(g_fixed) |>
+  filter(node_type == "group") |>
+  transmute(name, declared_tier, effective_tier, first_edge) |>
+  house_table(c("Group", "Declared tier", "Effective tier", "First edge"), full_width = FALSE)
+```
 
+**Add new anomalies.** @tbl-injected adds `r nrow(injected)` random nestings from groups that had no path into Tier 2 groups. All are surfaced. This is a sanity check of the code, not evidence of detection ability: every Tier 2 group already reaches Domain-Admins, so any nesting into one is found by construction.
+
+```{r}
+#| label: tbl-injected
+#| tbl-cap: "Injected nestings and whether each is surfaced"
+
+injected |>
+  mutate(across(c(reaches_target, tier_rule_flags), \(x) if_else(x, "Yes", "No"))) |>
+  house_table(c("Injected member group", "Nested into", "Newly exposed principals",
+                "Reaches Domain-Admins", "Flagged by tier rule"))
+```
+
+**Items without a flag.** The tier rule reports the unflagged nestings and service accounts in @tbl-mismatch. They were written by the same generator that planted the flagged edges, so this is not a blind test either.
+
+The method computes reachability exactly on the edge list it is given. Whether it finds what matters in a real directory depends on the completeness of the extracted data, on which relationship types are modeled, and on having a reliable list of intended administrators. Extraction can use `Get-ADGroupMember` without recursion, or an identity governance platform that exports the membership graph.
 
 ## Key Takeaways & Conclusion
 
-The most significant finding in this analysis is not the existence of privilege escalation paths -- those are present in virtually every enterprise AD environment of comparable age and complexity. The finding is their structure. Every escalation path in NexaCore's topology passes through `Backup-Operators`, and `Backup-Operators` became a critical connector through a single stale group nesting that was never reviewed. This is not a subtle architectural vulnerability. It is a 2019 project membership that nobody cleaned up. The blast radius is the entire Finance-Managers group.
+The exposure has two parts that call for different responses. The first is stale nesting: `r n_dependent` principals depend on the `r n_misc` flagged edges, and the largest single fix, `r seq_radius$edge[1]`, removes the path for `r seq_radius$marginal[1]` of them. `Backup-Operators`, the home of the 2019 export nesting, carries `r carriers$carried[carriers$group == "Backup-Operators"]` of the `r nrow(exposed)` paths. It matters, but it is not the only junction.
 
-The second takeaway concerns service accounts. Two of the six misconfigurations involve service accounts — `svc-reporting` in `IT-Admins` and `svc-pentest` in `Network-Admins`. Service accounts are consistently underrepresented in access certification cycles because they are not human principals and therefore fall outside the standard user review process. A governance framework that does not explicitly include service accounts in the privilege graph analysis will systematically miss a category of principal that is both highly privileged and rarely monitored.
+The second part is design. `r nrow(residual_svc)` service accounts hold domain-level access through memberships recorded as normal, and they survive every flagged fix. A review that starts from a list of known mistakes would accept them. Comparing declared tier with effective tier does not.
 
-The third takeaway is methodological. Graph analysis does not replace access reviews; it replaces the part of access reviews that access reviews cannot do. A point-in-time report showing that a Finance Analyst is a member of `Finance-Users` and `Finance-Systems` is accurate and unremarkable. The same analyst's four-hop path to Domain-Admins is not visible in any standard report format. The only way to surface it is to model the topology as a graph and compute transitive closure. That computation takes seconds on a dataset of this size. The bottleneck has never been the analysis — it has been the absence of a process that requires anyone to run it.
+Graph analysis does not replace access reviews. It covers what a membership report cannot show: that `r fd_name`, a Finance Director, reaches Domain-Admins in `r fd_hops` hops through groups that each look reasonable on their own. No standard employee has such a path through their department membership alone; the `r nrow(exp_standard)` who are exposed get it from one project group.
 
-All six misconfigurations identified in this analysis are removable with no application changes, no infrastructure modifications, and no vendor engagement. The remediation backlog in Table 10 represents fewer than two days of combined IAM engineering effort. What it requires, beyond the engineering time, is a periodic process for running the analysis, an owner for each finding, and a commitment to treating stale group nesting as a control failure rather than a configuration artifact.
-
+A sensible next step is to run the analysis on a schedule, assign an owner to each finding, keep the list of intended administrators current, and treat stale nesting as a control failure. The results here describe a synthetic directory and should not be read as estimates for any real one.
 
 ## Session Information
 
-```{r session-info}
+```{r}
 #| label: session-info
 #| echo: false
 
 sessioninfo::session_info()
 ```
 
----
-
-
-Rendered with [Quarto](https://quarto.org/). Analysis performed in R using `igraph`, `tidygraph`, `ggraph`, `tidyverse`, and `kableExtra`. Synthetic AD data generated with `generate_ad_data.py`. All principals, organizations, and topologies are fictitious.
-
+Rendered with [Quarto](https://quarto.org/). Analysis performed in R using `igraph`, `ggraph`, `tidyverse`, `kableExtra` and `reactable`. Synthetic data generated with `scripts/generate_ad_data.py`. All principals, organizations and topologies are fictitious.

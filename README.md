@@ -1,70 +1,64 @@
-# Mapping the Invisible: Active Directory Privilege Escalation Through Graph Analysis
+# Mapping the Invisible: Active Directory Privilege Escalation Through Graph Theory Analysis
 
-> An identity governance case study demonstrating how graph theory surfaces hidden privilege escalation paths in enterprise Active Directory environments that static access reviews cannot detect.
+> An identity governance case study showing how graph analysis finds privilege escalation paths that direct membership reports do not show.
 
 **Author:** Patrick Lefler
-**Published:** [date]
-**Rendered:** 
-
----
+**Published:** May 21, 2026
 
 ## Overview
 
-This project applies graph-theoretic analysis to a synthetic but operationally realistic Active Directory topology — NexaCore Financial Technologies — to identify hidden privilege escalation paths from standard user accounts to Domain Admin. The environment comprises 175 principals (160 human, 15 service accounts), 32 groups organized across four privilege tiers, and 261 directed membership edges. Six deliberate misconfigurations are embedded in the topology, each with a plausible origin story drawn from common enterprise AD anti-patterns.
+The project models the Active Directory of a fictitious fintech, NexaCore Financial Technologies, as a directed graph of group memberships: 175 principals (160 human, 15 service accounts), 33 groups and 274 membership edges. Six misconfigurations are flagged in the data. The analysis computes reachability to Domain-Admins, escalation carriers, a minimum cut, blast radius and a remediation backlog.
 
-Using `igraph` and `tidygraph` in R, the analysis constructs the full privilege graph, computes shortest escalation paths, ranks groups by betweenness centrality, and quantifies the blast radius of each misconfiguration edge. The outputs — path traces, centrality rankings, and a remediation backlog — are designed to be both technically precise and communicable to non-technical risk stakeholders.
+The scope is group membership only. ACLs, sessions, Group Policy and Kerberos delegation are not modeled. All data are synthetic, and the results are not estimates for any real directory.
 
-## Tech Stack
+## Key Findings
 
-- **Language:** R
-- **Framework:** [Quarto](https://quarto.org/)
-- **Primary Libraries:** tidyverse, igraph, tidygraph, ggraph, kableExtra, plotly
-- **Data Generation:** Python (`generate_ad_data.py`, `random.seed(42)`)
-- **Output:** Self-contained HTML (`embed-resources: true`)
+1. **27 principals reach Domain-Admins without being intended administrators** (18 people, 9 service accounts). Two named administrators reach it by design. A Finance Director gets there in four hops.
+2. **`IT-Admins` is the main chokepoint.** It carries 14 of the 27 paths. Removing two group nestings (`IT-Admins` and `Security-Admins` out of `Domain-Admins`) would end every unintended path.
+3. **The flagged fixes are not enough.** 20 principals depend on the six flagged edges; the largest single fix (`DevSecOps-Privileged` out of `Security-Admins`) removes the path for 11. Seven unintended principals survive all six, including six service accounts whose memberships are recorded as normal.
+
+## Requirements
+
+- R 4.5 (package versions pinned in `renv.lock`)
+- Quarto 1.5 or later
+- Python 3.9 or later, only to regenerate the data
+
+## Reproducing the Analysis
+
+Run from the repository root. The CSV files in `data/` are generator output and are committed, so Python is optional.
+
+```bash
+python3 scripts/generate_ad_data.py       # optional: regenerate data/ (seed 42)
+Rscript -e 'renv::restore()'              # once: install pinned packages
+Rscript scripts/pipeline_diagnostic.R     # check results against expected values
+Rscript tests/testthat.R                  # unit tests
+quarto render                             # writes docs/index.html
+```
 
 ## Repository Structure
 
 ```
-nexacore_ad_project/
-├── data/                    # Synthetic AD datasets (CSV)
-│   ├── users.csv            # 175 principals with OU, title, type
-│   ├── groups.csv           # 32 groups across 4 privilege tiers
-│   ├── memberships.csv      # 261 directed membership edges
-│   ├── group_nesting.csv    # Group-to-group nesting subset
-│   └── ou_structure.csv     # OU hierarchy reference
+├── R/analysis.R                  # Shared graph functions
+├── data/                         # Generated CSVs (users, groups, memberships, group_nesting, ou_structure)
+├── docs/index.html               # Rendered, self-contained page
+├── images/                       # Original diagram files (not used by the page)
 ├── scripts/
-│   └── pipeline_diagnostic.R  # Out-of-Quarto pipeline verification
-├── output/                  # Rendered HTML output
-├── _brand.yml               # Brand configuration (NexaCore)
-├── _quarto.yml              # Project-level Quarto configuration
-├── INSTRUCTIONS.md          # Project standards and conventions
-└── index.qmd                # Main Quarto document
-```
-
-## Key Findings
-
-1. **Six misconfigurations create paths to Domain-Admins from ordinary principals.** A Finance Analyst with no suspicious direct group memberships reaches full domain control in four hops, passing through `Finance-Managers`, `Backup-Operators`, and `IT-Admins`. The path was created by a stale project nesting from 2019 that was never cleaned up.
-
-2. **`Backup-Operators` is the critical connector.** Betweenness centrality analysis identifies `Backup-Operators` as the highest-centrality node in the privilege graph — the group through which the greatest number of escalation paths pass. Remediating the `Finance-Managers → Backup-Operators` edge reduces the exposed principal count by 17 in a single change.
-
-3. **Service accounts are the blind spot.** Two of the six misconfigurations involve service accounts (`svc-reporting` in `IT-Admins`, `svc-pentest` in `Network-Admins`). Both are invisible in standard user access reviews because they fall outside the human principal certification process.
-
-## Reproducing the Analysis
-
-```bash
-# Generate synthetic AD data
-python3 generate_ad_data.py
-
-# Verify pipeline (optional, outside Quarto)
-Rscript scripts/pipeline_diagnostic.R
-
-# Render the document
-quarto render index.qmd
+│   ├── generate_ad_data.py
+│   ├── pipeline_diagnostic.R
+│   └── expected_values.json
+├── tests/                        # testthat tests
+├── renv/, renv.lock, .Rprofile   # Pinned R environment
+├── _brand.yml
+├── _quarto.yml
+├── CHANGELOG.md
+├── INSTRUCTIONS.md
+├── LICENSE.md
+└── index.qmd
 ```
 
 ## License
 
-This project is licensed under the MIT License. See the LICENSE file for details.
+MIT License. See [LICENSE.md](LICENSE.md).
 
 ## Contact
 
