@@ -1,0 +1,10 @@
+.Rhistory
+.RData
+.Rproj.user
+.DS_Store
+.quarto/
+
+/.quarto/
+**/*.quarto_ipynb
+
+docs/search.json

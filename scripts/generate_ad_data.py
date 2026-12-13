@@ -1,4 +1,6 @@
-import csv, random, os
+"""Generate the synthetic NexaCore AD data set into data/ (seed 42). Python >= 3.9."""
+import csv, random
+from pathlib import Path
 random.seed(42)
 
 # =============================================================================
@@ -33,6 +35,9 @@ last_names = [
     "Blum","Hassan","Ahmed","Ali","Khan","Malik","Sheikh","Qureshi","Lindqvist",
     "Bergstrom","Johansson","Eriksson","Andersen","Nielsen","Christensen","Hansen"
 ]
+
+def flag(x):
+    return "true" if x else "false"
 
 def make_login(first, last, used):
     base = (first[0] + last).lower()
@@ -75,13 +80,20 @@ dept_spec = [
     ("EXEC", "Executive",            "Executive",  5,  4),
 ]
 
+# Senior titles are assigned by position, so none repeats within a department.
 senior_titles = {
-    "EXEC": ["Chief Financial Officer","Chief Technology Officer",
-             "Chief Operating Officer","Chief Risk Officer","Chief Legal Officer"],
+    "EXEC": ["Chief Executive Officer","Chief Financial Officer",
+             "Chief Technology Officer","Chief Operating Officer"],
     "RSK":  ["Director of Risk","VP Risk Management","Senior Risk Analyst","Head of Enterprise Risk"],
     "RD":   ["Principal Engineer","Staff Engineer","Engineering Manager","Director of Engineering"],
     "FIN":  ["Finance Director","VP Finance"],
     "ITS":  ["IT Manager","Senior Systems Administrator"],
+    "HR":   ["HR Director"],
+    "OPS":  ["Operations Director","Senior Operations Manager"],
+    "PRD":  ["Director of Product","Senior Product Manager"],
+    "PMO":  ["PMO Director"],
+    "SAL":  ["Sales Director","VP Marketing"],
+    "LEG":  ["General Counsel"],
 }
 standard_titles = {
     "RD":  ["Software Engineer","Data Scientist","DevOps Engineer",
@@ -109,8 +121,7 @@ for (dept_id, dept_name, ou_name, total, senior_count) in dept_spec:
         is_senior = (j < senior_count)
 
         if is_senior:
-            pool = senior_titles.get(dept_id, [f"Senior {dept_name} Manager"])
-            title = random.choice(pool)
+            title = senior_titles[dept_id][j]
         else:
             pool = standard_titles.get(dept_id, [f"{dept_name} Analyst"])
             title = random.choice(pool)
@@ -126,9 +137,10 @@ for (dept_id, dept_name, ou_name, total, senior_count) in dept_spec:
             "ou":               f"OU={ou_name},OU=Users,DC=nexacore,DC=com",
             "title":            title,
             "user_type":        "human",
-            "is_senior":        str(is_senior),
-            "enabled":          "TRUE",
-            "pwd_never_expires":"FALSE",
+            "is_senior":        flag(is_senior),
+            "intended_admin":   "false",
+            "enabled":          "true",
+            "pwd_never_expires":"false",
             "description":      ""
         })
 
@@ -165,11 +177,19 @@ for (login, display, desc) in svc_defs:
         "ou":               "OU=ServiceAccounts,DC=nexacore,DC=com",
         "title":            "Service Account",
         "user_type":        "service",
-        "is_senior":        "FALSE",
-        "enabled":          "TRUE",
-        "pwd_never_expires":"TRUE",
+        "is_senior":        "false",
+        "intended_admin":   "false",
+        "enabled":          "true",
+        "pwd_never_expires":"true",
         "description":      desc
     })
+
+# Legitimate human administrators: (position in IT Support, title, admin group)
+admin_roles = [(2, "Domain Administrator", "Domain-Admins"),
+               (3, "Identity Engineer",    "IT-Admins")]
+it_staff = [u for u in users if u["dept_id"] == "ITS"]
+for pos, title, _ in admin_roles:
+    it_staff[pos].update(title=title, intended_admin="true")
 
 # =============================================================================
 # 5. GROUPS
@@ -193,82 +213,85 @@ groups = [
     ("Risk-Senior",         3, "Risk directors — GRC platform admin",                        "security"),
     ("Legal-Managers",      3, "Legal leads — contract management system admin",             "security"),
     ("Executive-Staff",     3, "Executive team — board portal and sensitive data",           "security"),
-    ("HR-Users",            4, "All HR department staff",                                    "distribution"),
-    ("Finance-Users",       4, "All Finance department staff",                               "distribution"),
-    ("RD-Users",            4, "All R&D department staff",                                   "distribution"),
-    ("Ops-Users",           4, "All Operations staff",                                       "distribution"),
-    ("IT-Users",            4, "All IT Support staff",                                       "distribution"),
-    ("Product-Users",       4, "All Product department staff",                               "distribution"),
-    ("PMO-Users",           4, "All PMO staff",                                              "distribution"),
-    ("Sales-Users",         4, "All Sales & Marketing staff",                                "distribution"),
-    ("Risk-Users",          4, "All Risk department staff",                                  "distribution"),
-    ("Legal-Users",         4, "All Legal & Compliance staff",                               "distribution"),
-    ("Executive-Users",     4, "All Executive team members",                                 "distribution"),
+    ("PRJ-DataPlatform",    3, "Cross-department data platform project team",                "security"),
+    ("HR-Users",            4, "All HR department staff",                                    "security"),
+    ("Finance-Users",       4, "All Finance department staff",                               "security"),
+    ("RD-Users",            4, "All R&D department staff",                                   "security"),
+    ("Ops-Users",           4, "All Operations staff",                                       "security"),
+    ("IT-Users",            4, "All IT Support staff",                                       "security"),
+    ("Product-Users",       4, "All Product department staff",                               "security"),
+    ("PMO-Users",           4, "All PMO staff",                                              "security"),
+    ("Sales-Users",         4, "All Sales & Marketing staff",                                "security"),
+    ("Risk-Users",          4, "All Risk department staff",                                  "security"),
+    ("Legal-Users",         4, "All Legal & Compliance staff",                               "security"),
+    ("Executive-Users",     4, "All Executive team members",                                 "security"),
     ("VPN-Users",           4, "Split-tunnel VPN access — all staff",                        "security"),
     ("Finance-Systems",     4, "Access to core finance platform (Workday, NetSuite)",        "security"),
     ("GRC-Platform",        4, "Access to GRC and risk management tooling",                  "security"),
-    ("All-Staff",           4, "Universal distribution group — all employees",               "distribution"),
+    ("All-Staff",           4, "Universal distribution group — all employees",               "security"),
 ]
 
 # =============================================================================
 # 6. GROUP-TO-GROUP NESTING (memberships edge list)
 # =============================================================================
 group_nesting = [
-    # (member_group, parent_group, misconfiguration, notes)
-    ("IT-Admins",           "Domain-Admins",       False, "Standard: IT-Admins have domain admin rights"),
-    ("Security-Admins",     "Domain-Admins",       False, "Standard: Security-Admins have domain admin rights"),
-    ("Network-Admins",      "IT-Admins",           False, "Network team reports to IT-Admins scope"),
-    ("Backup-Operators",    "IT-Admins",           False, "Backup agents require IT-Admin level for VSS"),
+    # (member_group, parent_group, misconfig_id or "", notes)
+    ("IT-Admins",           "Domain-Admins",       "", "Standard: IT-Admins have domain admin rights"),
+    ("Security-Admins",     "Domain-Admins",       "", "Standard: Security-Admins have domain admin rights"),
+    ("Network-Admins",      "IT-Admins",           "", "Network team reports to IT-Admins scope"),
+    ("Backup-Operators",    "IT-Admins",           "", "Backup agents require IT-Admin level for VSS"),
+    ("RD-Leads",            "DevSecOps-Privileged","", "RD leads need elevated DevSecOps pipeline rights"),
 
-    # MISCONFIGURATION 1
-    ("Finance-Managers",    "Backup-Operators",    True,
+    # M1
+    ("Finance-Managers",    "Backup-Operators",    "M1",
      "Legacy 2019 data export project — Finance-Managers added to Backup-Operators, never removed"),
-
-    # MISCONFIGURATION 2
-    ("RD-Leads",            "DevSecOps-Privileged",False, "RD leads need elevated DevSecOps pipeline rights"),
-    ("DevSecOps-Privileged","Security-Admins",     True,
+    # M2
+    ("DevSecOps-Privileged","Security-Admins",     "M2",
      "DevSecOps-Privileged nested into Security-Admins during 2022 audit — scope never reduced"),
-
-    # MISCONFIGURATION 4
-    ("IT-Senior",           "Network-Admins",      True,
+    # M3
+    ("IT-Senior",           "Network-Admins",      "M3",
      "IT-Senior granted Network-Admins during 2023 staffing gap — never revoked"),
-
-    # MISCONFIGURATION 5
-    ("Executive-Staff",     "Finance-Managers",    True,
+    # M4
+    ("Executive-Staff",     "Finance-Managers",    "M4",
      "Executive-Staff nested into Finance-Managers for board reporting — creates unintended privilege path"),
+    # M5 and M6 are service-account memberships, defined in section 7.
+
+    # Cross-department project group
+    ("PRJ-DataPlatform",    "Finance-Systems",     "", "Project needs finance platform data"),
+    ("PRJ-DataPlatform",    "DevSecOps-Privileged","", "Project deploys its own data pipelines"),
 
     # Standard Tier 3 → Tier 4
-    ("HR-Managers",     "HR-Users",        False, "Managers included in dept distribution group"),
-    ("Finance-Managers","Finance-Users",   False, "Managers included in dept distribution group"),
-    ("RD-Leads",        "RD-Users",        False, "Leads included in dept distribution group"),
-    ("Ops-Managers",    "Ops-Users",       False, "Managers included in dept distribution group"),
-    ("IT-Senior",       "IT-Users",        False, "Senior staff included in dept distribution group"),
-    ("Product-Managers","Product-Users",   False, "Managers included in dept distribution group"),
-    ("PMO-Leads",       "PMO-Users",       False, "Leads included in dept distribution group"),
-    ("Sales-Managers",  "Sales-Users",     False, "Managers included in dept distribution group"),
-    ("Risk-Senior",     "Risk-Users",      False, "Senior staff included in dept distribution group"),
-    ("Legal-Managers",  "Legal-Users",     False, "Managers included in dept distribution group"),
-    ("Executive-Staff", "Executive-Users", False, "Exec staff included in exec distribution group"),
+    ("HR-Managers",     "HR-Users",        "",    "Managers included in dept distribution group"),
+    ("Finance-Managers","Finance-Users",   "",    "Managers included in dept distribution group"),
+    ("RD-Leads",        "RD-Users",        "",    "Leads included in dept distribution group"),
+    ("Ops-Managers",    "Ops-Users",       "",    "Managers included in dept distribution group"),
+    ("IT-Senior",       "IT-Users",        "",    "Senior staff included in dept distribution group"),
+    ("Product-Managers","Product-Users",   "",    "Managers included in dept distribution group"),
+    ("PMO-Leads",       "PMO-Users",       "",    "Leads included in dept distribution group"),
+    ("Sales-Managers",  "Sales-Users",     "",    "Managers included in dept distribution group"),
+    ("Risk-Senior",     "Risk-Users",      "",    "Senior staff included in dept distribution group"),
+    ("Legal-Managers",  "Legal-Users",     "",    "Managers included in dept distribution group"),
+    ("Executive-Staff", "Executive-Users", "",    "Exec staff included in exec distribution group"),
 
     # All dept groups → All-Staff
-    ("HR-Users",        "All-Staff", False, "All HR in all-staff distribution"),
-    ("Finance-Users",   "All-Staff", False, "All Finance in all-staff distribution"),
-    ("RD-Users",        "All-Staff", False, "All R&D in all-staff distribution"),
-    ("Ops-Users",       "All-Staff", False, "All Ops in all-staff distribution"),
-    ("IT-Users",        "All-Staff", False, "All IT in all-staff distribution"),
-    ("Product-Users",   "All-Staff", False, "All Product in all-staff distribution"),
-    ("PMO-Users",       "All-Staff", False, "All PMO in all-staff distribution"),
-    ("Sales-Users",     "All-Staff", False, "All Sales in all-staff distribution"),
-    ("Risk-Users",      "All-Staff", False, "All Risk in all-staff distribution"),
-    ("Legal-Users",     "All-Staff", False, "All Legal in all-staff distribution"),
-    ("Executive-Users", "All-Staff", False, "All Exec in all-staff distribution"),
+    ("HR-Users",        "All-Staff", "",    "All HR in all-staff distribution"),
+    ("Finance-Users",   "All-Staff", "",    "All Finance in all-staff distribution"),
+    ("RD-Users",        "All-Staff", "",    "All R&D in all-staff distribution"),
+    ("Ops-Users",       "All-Staff", "",    "All Ops in all-staff distribution"),
+    ("IT-Users",        "All-Staff", "",    "All IT in all-staff distribution"),
+    ("Product-Users",   "All-Staff", "",    "All Product in all-staff distribution"),
+    ("PMO-Users",       "All-Staff", "",    "All PMO in all-staff distribution"),
+    ("Sales-Users",     "All-Staff", "",    "All Sales in all-staff distribution"),
+    ("Risk-Users",      "All-Staff", "",    "All Risk in all-staff distribution"),
+    ("Legal-Users",     "All-Staff", "",    "All Legal in all-staff distribution"),
+    ("Executive-Users", "All-Staff", "",    "All Exec in all-staff distribution"),
 
     # Resource groups
-    ("Finance-Users",   "Finance-Systems", False, "All finance staff get finance platform access"),
-    ("Finance-Managers","Finance-Systems", False, "Finance managers also in Finance-Systems"),
-    ("Risk-Users",      "GRC-Platform",    False, "Risk staff access GRC tooling"),
-    ("Legal-Users",     "GRC-Platform",    False, "Legal staff access GRC tooling"),
-    ("All-Staff",       "VPN-Users",       False, "All staff get VPN access"),
+    ("Finance-Users",   "Finance-Systems", "",    "All finance staff get finance platform access"),
+    ("Finance-Managers","Finance-Systems", "",    "Finance managers also in Finance-Systems"),
+    ("Risk-Users",      "GRC-Platform",    "",    "Risk staff access GRC tooling"),
+    ("Legal-Users",     "GRC-Platform",    "",    "Legal staff access GRC tooling"),
+    ("All-Staff",       "VPN-Users",       "",    "All staff get VPN access"),
 ]
 
 # =============================================================================
@@ -287,18 +310,19 @@ dept_mgr_group = {
 
 memberships = []
 
-def add_mem(member, mtype, group, misc=False, notes=""):
+def add_mem(member, mtype, group, misc_id="", notes=""):
     memberships.append({
         "member_name":      member,
         "member_type":      mtype,
         "group_name":       group,
-        "misconfiguration": str(misc),
+        "misconfiguration": flag(misc_id),
+        "misconfig_id":     misc_id,
         "notes":            notes
     })
 
 for u in users:
     d = u["dept_id"]
-    sr = u["is_senior"] == "True"
+    sr = u["is_senior"] == "true"
 
     if u["user_type"] == "human":
         if d in dept_user_group:
@@ -313,30 +337,42 @@ for u in users:
     else:  # service accounts
         svc = u["username"]
         svc_memberships = {
-            "svc-payments":   [("Finance-Systems", False, "")],
-            "svc-reporting":  [("IT-Admins", True,
+            "svc-payments":   [("Finance-Systems", "", "")],
+            "svc-reporting":  [("IT-Admins", "M5",
                 "svc-reporting granted IT-Admins at deployment for file share write access — dedicated group never created")],
-            "svc-backup":     [("Backup-Operators", False, "")],
-            "svc-monitoring": [("IT-Users", False, "")],
-            "svc-deploy":     [("DevSecOps-Privileged", False, "")],
-            "svc-compliance": [("GRC-Platform", False, "")],
-            "svc-api-gateway":[("IT-Users", False, "")],
-            "svc-dbsync":     [("IT-Admins", False, "")],
-            "svc-auditlog":   [("IT-Users", False, "")],
-            "svc-patching":   [("IT-Admins", False, "")],
-            "svc-idp":        [("IT-Admins", False, "")],
-            "svc-vault":      [("Security-Admins", False, "")],
-            "svc-scheduler":  [("Finance-Systems", False, "")],
-            "svc-dlp":        [("Security-Admins", False, "")],
-            "svc-pentest":    [("Network-Admins", True,
+            "svc-backup":     [("Backup-Operators", "", "")],
+            "svc-monitoring": [("IT-Users", "", "")],
+            "svc-deploy":     [("DevSecOps-Privileged", "", "")],
+            "svc-compliance": [("GRC-Platform", "", "")],
+            "svc-api-gateway":[("IT-Users", "", "")],
+            "svc-dbsync":     [("IT-Admins", "", "")],
+            "svc-auditlog":   [("IT-Users", "", "")],
+            "svc-patching":   [("IT-Admins", "", "")],
+            "svc-idp":        [("IT-Admins", "", "")],
+            "svc-vault":      [("Security-Admins", "", "")],
+            "svc-scheduler":  [("Finance-Systems", "", "")],
+            "svc-dlp":        [("Security-Admins", "", "")],
+            "svc-pentest":    [("Network-Admins", "M6",
                 "svc-pentest retained in Network-Admins after external pentest engagement concluded — never deprovisioned")],
         }
-        for (grp, misc, notes) in svc_memberships.get(svc, []):
-            add_mem(svc, "service", grp, misc, notes)
+        for (grp, misc_id, notes) in svc_memberships.get(svc, []):
+            add_mem(svc, "service", grp, misc_id, notes)
 
 # Add group-to-group nesting to memberships
-for (mg, pg, misc, notes) in group_nesting:
-    add_mem(mg, "group", pg, misc, notes)
+for (mg, pg, misc_id, notes) in group_nesting:
+    add_mem(mg, "group", pg, misc_id, notes)
+
+# Redundant and administrative memberships
+def dept_login(dept_id, pos):
+    return [u for u in users if u["dept_id"] == dept_id][pos]["username"]
+
+for pos, _, grp in admin_roles:
+    add_mem(dept_login("ITS", pos), "user", grp, notes="Named human administrator")
+add_mem(dept_login("FIN", 0), "user", "Executive-Staff",  notes="Finance Director attends the executive team")
+add_mem(dept_login("ITS", 0), "user", "Backup-Operators", notes="Direct backup rights for the IT Manager")
+for dept_id, positions in [("RD", [0, 4, 5, 6]), ("FIN", [2, 3]), ("OPS", [2])]:
+    for pos in positions:
+        add_mem(dept_login(dept_id, pos), "user", "PRJ-DataPlatform", notes="Data platform project member")
 
 # =============================================================================
 # 8. OU STRUCTURE
@@ -363,32 +399,33 @@ ou_structure = [
 # =============================================================================
 # 9. WRITE CSVs
 # =============================================================================
-os.makedirs("/home/claude/nexacore_ad", exist_ok=True)
+OUT = Path(__file__).resolve().parent.parent / "data"
+OUT.mkdir(parents=True, exist_ok=True)
 
-def write_csv_file(path, rows, fieldnames):
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fieldnames)
+def write_csv_file(name, rows, fieldnames):
+    with open(OUT / name, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
-write_csv_file("/home/claude/nexacore_ad/users.csv", users,
+write_csv_file("users.csv", users,
     ["username","first_name","last_name","display_name","email",
      "department","dept_id","ou","title","user_type","is_senior",
-     "enabled","pwd_never_expires","description"])
+     "intended_admin","enabled","pwd_never_expires","description"])
 
-write_csv_file("/home/claude/nexacore_ad/groups.csv",
+write_csv_file("groups.csv",
     [{"group_name":g,"tier":t,"description":d,"group_type":gt} for g,t,d,gt in groups],
     ["group_name","tier","description","group_type"])
 
-write_csv_file("/home/claude/nexacore_ad/memberships.csv", memberships,
-    ["member_name","member_type","group_name","misconfiguration","notes"])
+write_csv_file("memberships.csv", memberships,
+    ["member_name","member_type","group_name","misconfiguration","misconfig_id","notes"])
 
-write_csv_file("/home/claude/nexacore_ad/group_nesting.csv",
-    [{"member_group":mg,"parent_group":pg,"misconfiguration":str(mc),"notes":n}
-     for mg,pg,mc,n in group_nesting],
-    ["member_group","parent_group","misconfiguration","notes"])
+write_csv_file("group_nesting.csv",
+    [{"member_group":mg,"parent_group":pg,"misconfiguration":flag(i),"misconfig_id":i,"notes":n}
+     for mg,pg,i,n in group_nesting],
+    ["member_group","parent_group","misconfiguration","misconfig_id","notes"])
 
-write_csv_file("/home/claude/nexacore_ad/ou_structure.csv",
+write_csv_file("ou_structure.csv",
     [{"ou_path":p,"description":d} for p,d in ou_structure],
     ["ou_path","description"])
 
@@ -397,7 +434,7 @@ write_csv_file("/home/claude/nexacore_ad/ou_structure.csv",
 # =============================================================================
 n_human   = sum(1 for u in users if u["user_type"]=="human")
 n_service = sum(1 for u in users if u["user_type"]=="service")
-n_misc    = sum(1 for m in memberships if m["misconfiguration"]=="True")
+n_misc    = sum(1 for m in memberships if m["misconfiguration"]=="true")
 
 print(f"\n=== NexaCore AD Generation Complete ===")
 print(f"Users:            {len(users)}")
@@ -413,7 +450,7 @@ dept_counts = defaultdict(lambda: {"senior":0,"standard":0})
 for u in users:
     if u["user_type"]=="human":
         d = u["department"]
-        if u["is_senior"]=="True":
+        if u["is_senior"]=="true":
             dept_counts[d]["senior"] += 1
         else:
             dept_counts[d]["standard"] += 1
@@ -426,5 +463,5 @@ for dept, counts in dept_counts.items():
 
 print("\nMisconfiguration edges:")
 for m in memberships:
-    if m["misconfiguration"]=="True":
+    if m["misconfiguration"]=="true":
         print(f"  {m['member_name']:<22} → {m['group_name']:<22}  [{m['notes'][:60]}...]")

@@ -1,0 +1,155 @@
+---
+title: "Directory"
+subtitle: "The NexaCore environment and its privilege graph"
+---
+
+```{r}
+#| label: load
+#| include: false
+source("R/setup.R")
+```
+
+This page describes the synthetic directory that the rest of the analysis runs on: who is in it, how groups are tiered, and how memberships become a graph.
+
+## The NexaCore AD Topology
+
+NexaCore's directory holds human principals in `r n_distinct(users$department[users$user_type == "human"])` departments and a service account OU, with groups organized into four declared privilege tiers.
+
+```{r}
+#| label: tbl-principals
+#| tbl-cap: "NexaCore principal inventory"
+
+users |>
+  count(user_type, name = "count") |>
+  mutate(user_type = str_to_title(user_type), pct = sprintf("%.1f", 100 * count / sum(count))) |>
+  house_table(c("Principal type", "Count", "Share (%)"), full_width = FALSE)
+```
+
+```{r}
+#| label: tbl-departments
+#| tbl-cap: "Human principals by department"
+
+users |>
+  filter(user_type == "human") |>
+  summarise(Senior = sum(is_senior), Standard = sum(!is_senior), Total = n(),
+            .by = department) |>
+  arrange(desc(Total)) |>
+  house_table(c("Department", "Senior", "Standard", "Total"))
+```
+
+```{r}
+#| label: tbl-tiers
+#| tbl-cap: "Group inventory by declared tier and type"
+
+tier_labels <- c(
+  "1" = "Tier 1 — Domain",
+  "2" = "Tier 2 — Privileged Infrastructure",
+  "3" = "Tier 3 — Department Senior / Manager and Project",
+  "4" = "Tier 4 — Standard Department and Resource"
+)
+
+groups |>
+  count(tier, group_type) |>
+  transmute(tier_labels[as.character(tier)], str_to_title(group_type), n) |>
+  house_table(c("Declared tier", "Group type", "Count"))
+```
+
+These tiers are the labels the organization assigns. Several groups below Tier 1 in fact reach Domain-Admins, as measured in the section on [declared and effective tier](escalation.qmd#sec-effective-tier).
+
+The largest department, `r count(filter(users, user_type == "human"), department, sort = TRUE)$department[1]`, holds `r count(filter(users, user_type == "human"), department, sort = TRUE)$n[1]` of the `r n_human` people. Senior staff join their department's manager group, which is where most nesting into privileged groups starts. The `r n_service` service accounts deserve separate attention: they are non-interactive, their passwords often never expire, and they tend to sit outside access certification.
+
+## Graph Construction
+
+An edge from A to B means A is a member of B and inherits B's access. Domain-Admins is the target and is drawn at the top. All groups are modeled as security groups, because Active Directory distribution groups do not appear in access tokens and so cannot confer access.
+
+```{r}
+#| label: tbl-graph-stats
+#| tbl-cap: "Privilege graph summary"
+
+tibble(
+  Metric = c("Nodes (principals and groups)", "Human principals", "Service accounts",
+             "Groups", "Directed edges", "Misconfiguration edges", "Graph density",
+             "Weakly connected components"),
+  Value = c(
+    format(vcount(g), big.mark = ","), sum(V(g)$node_type == "human"),
+    sum(V(g)$node_type == "service"), sum(V(g)$node_type == "group"),
+    format(ecount(g), big.mark = ","), sum(E(g)$misconfiguration),
+    sprintf("%.4f", edge_density(g)), components(g, mode = "weak")$no
+  )
+) |>
+  house_table(full_width = FALSE)
+```
+
+The graph is sparse: most principals belong to a handful of groups. What matters is whether any chain leads from a low-privilege node to Domain-Admins.
+
+```{r}
+#| label: fig-hierarchy
+#| fig-cap: !expr 'paste0("NexaCore group nesting by declared tier, with Domain-Admins at the top. The ", sum(flagged$member_type == "group"), " highlighted edges are the flagged group-to-group misconfigurations; the other ", sum(flagged$member_type == "service"), " flagged edges are service account memberships and appear in the full graph on the Escalation page.")'
+#| fig-height: 7
+
+g_groups <- induced_subgraph(g, which(V(g)$node_type == "group"))
+V(g_groups)$tier_label <- names(tier_colors)[V(g_groups)$tier]
+
+set.seed(2026)
+hierarchy <- create_layout(g_groups, layout = "sugiyama")
+hierarchy$y <- -hierarchy$y
+# Widen the gap between two neighbours so their incoming edges stay distinct
+hierarchy$x[hierarchy$name == "Backup-Operators"] <- hierarchy$x[hierarchy$name == "Backup-Operators"] - 0.8
+hierarchy$x[hierarchy$name == "Network-Admins"] <- hierarchy$x[hierarchy$name == "Network-Admins"] + 0.3
+
+# Alternate labels below and above along each row so neighbours do not collide
+hierarchy$label_y <- hierarchy$y +
+  ave(hierarchy$x, hierarchy$y, FUN = \(x) ifelse(rank(x) %% 2 == 1, -0.2, 0.2))
+
+ggraph(hierarchy) +
+  geom_edge_link(
+    aes(color = misconfiguration, width = misconfiguration),
+    arrow = arrow(length = unit(2.5, "mm"), type = "closed"),
+    end_cap = circle(3.5, "mm")
+  ) +
+  scale_edge_color_manual(values = c("FALSE" = "#B8C4D0", "TRUE" = brand_highlight),
+                          labels = c("Standard nesting", "Misconfiguration"), name = "Edge type") +
+  scale_edge_width_manual(values = c("FALSE" = 0.5, "TRUE" = 1.4), guide = "none") +
+  geom_node_point(aes(fill = tier_label), shape = 21, size = 6, color = "white") +
+  scale_fill_manual(values = tier_colors, name = "Declared tier") +
+  geom_node_text(aes(y = label_y, label = name), size = 2.7, color = brand_text) +
+  scale_x_continuous(expand = expansion(add = 1.4)) +
+  labs(title = "NexaCore Group Privilege Hierarchy",
+       subtitle = "Arrows point from a member group to the group it belongs to",
+       caption = "Source: synthetic NexaCore AD topology. Layout: Sugiyama hierarchical.") +
+  graph_theme()
+```
+
+## Membership Edge List
+
+::: {.callout-note collapse="true"}
+## All membership edges (filterable)
+
+```{r}
+#| label: edge-list
+#| echo: false
+
+table_font <- "Roboto, Helvetica, Arial, sans-serif"
+
+memberships |>
+  left_join(select(groups, group_name, tier), by = join_by(group_name)) |>
+  transmute(member_name, member_type, group_name, tier,
+            misconfiguration = if_else(misconfiguration, "Yes", "No")) |>
+  reactable(
+    searchable = TRUE, filterable = TRUE, striped = TRUE, highlight = TRUE, compact = TRUE,
+    defaultPageSize = 15, showPageSizeOptions = TRUE, pageSizeOptions = c(10, 15, 25, 50),
+    columns = list(
+      member_name = colDef(name = "Member", minWidth = 160),
+      member_type = colDef(name = "Member type"),
+      group_name = colDef(name = "Member of", minWidth = 160),
+      tier = colDef(name = "Parent tier"),
+      misconfiguration = colDef(name = "Misconfiguration")
+    ),
+    theme = reactableTheme(
+      borderColor = "#dfe2e5", stripedColor = "#f6f8fa",
+      style = list(fontSize = "13px", fontFamily = table_font),
+      searchInputStyle = list(width = "100%")
+    )
+  )
+```
+:::

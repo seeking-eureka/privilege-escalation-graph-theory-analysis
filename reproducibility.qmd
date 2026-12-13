@@ -1,0 +1,172 @@
+---
+title: "Reproducibility"
+subtitle: "How to rerun the privilege escalation analysis and where the results can mislead"
+---
+
+```{r}
+#| label: load
+#| include: false
+source("R/setup.R")
+source("R/repro_env.R")
+```
+
+Every computed number on this site comes from CSV files that a seeded generator writes into `data/`. Nothing is downloaded during a render, so rendering the same commit with the same package versions gives the same results. This page explains how to rebuild the site, records the environment it was built in, and states where the results can mislead.
+
+## Quick start {#quick-start}
+
+The code and data are in the GitHub repository [seeking-eureka/privilege-escalation-graph-theory-analysis](https://github.com/seeking-eureka/privilege-escalation-graph-theory-analysis). To rebuild everything from a clean copy:
+
+``` bash
+git clone https://github.com/seeking-eureka/privilege-escalation-graph-theory-analysis
+cd privilege-escalation-graph-theory-analysis
+Rscript -e 'renv::restore()'   # once: install the package versions pinned in renv.lock
+quarto render
+```
+
+The rendered site is written to `docs/`. The data files are committed, so Python is needed only to regenerate them.
+
+## Environment {#environment}
+
+```{r}
+#| label: env
+#| echo: false
+repro_env_table(packages = c("igraph", "ggraph", "dplyr", "reactable")) |>
+  house_table(full_width = FALSE)
+```
+
+Regenerating the data also needs Python 3.9 or later. It uses the standard library only.
+
+## Pipeline {#pipeline}
+
+| Script | What it does | Main outputs |
+|:-----------------|:-----------------------------------|:-----------------------|
+| `scripts/generate_ad_data.py` | Builds the synthetic directory | Five CSV files in `data/` |
+| `R/analysis.R` | Graph functions: reachability, carriers, minimum cut, blast radius, tier comparison | Functions |
+| `R/setup.R` | Loads packages and data, builds the graph and computes the results quoted in the text | `g`, `reachable`, `blast`, `carriers` and others |
+| `scripts/pipeline_diagnostic.R` | Compares results with `scripts/expected_values.json` and exits with an error on any mismatch | Pass or fail report |
+
+Each page sources `R/setup.R` in a hidden first chunk, so every page works from the same objects. To check a rebuild:
+
+``` bash
+python3 scripts/generate_ad_data.py       # optional: regenerate data/
+Rscript scripts/pipeline_diagnostic.R
+Rscript tests/testthat.R
+```
+
+## Data {#data}
+
+The data are synthetic. `scripts/generate_ad_data.py` writes all of them, and no input comes from a real organization. The checksums below identify the files used in this render.
+
+```{r}
+#| label: data-checksums
+#| echo: false
+data_files <- c("users.csv", "groups.csv", "memberships.csv", "group_nesting.csv", "ou_structure.csv")
+data_paths <- file.path("data", data_files)
+
+tibble::tibble(
+  File = data_files,
+  size = sprintf("%.1f", file.size(data_paths) / 1000),
+  MD5 = unname(tools::md5sum(data_paths))
+) |>
+  house_table(c("File", "Size (KB)", "MD5"))
+```
+
+## Parameters and seeds {#parameters}
+
+The settings are constants in the code; there is no separate parameter file.
+
+| Setting | Value | Set in |
+|:-------------------------|:----------------------------------|:---------------------------|
+| Data generator seed | 42 | `scripts/generate_ad_data.py` |
+| Departments, headcounts and senior counts | `dept_spec` | `scripts/generate_ad_data.py` |
+| Groups and declared tiers | `groups` | `scripts/generate_ad_data.py` |
+| Nestings and flagged misconfigurations | `group_nesting`, `svc_memberships` | `scripts/generate_ad_data.py` |
+| Intended administrators and redundant memberships | `admin_roles` and the lines following it | `scripts/generate_ad_data.py` |
+| Injected-nesting check | 3 nestings, seed 2026 | `R/setup.R` |
+| Figure layouts | seed 2026 | page chunks |
+| Effort ratings | judgments, not computed | `remediation.qmd` |
+
+All random draws are seeded. The reachability, path, cut and blast radius results involve no random draws.
+
+## Tests {#tests}
+
+Core functions are covered by `testthat` tests in `tests/`. The table shows the result of running them during this render.
+
+```{r}
+#| label: tests
+#| echo: false
+test_res <- as.data.frame(
+  testthat::test_dir("tests/testthat", reporter = "silent", stop_on_failure = FALSE)
+)
+
+test_res |>
+  summarise(Tests = n(), Expectations = sum(nb), Failed = sum(failed),
+            Errors = sum(error), Skipped = sum(skipped), .by = file) |>
+  rename(`Test file` = file) |>
+  house_table(full_width = FALSE)
+```
+
+## Known limitations {#limitations}
+
+### Limits of reproducibility {#repro-limits}
+
+- Exact equality is expected only with the pinned package versions. Another `igraph` version could place figure nodes differently or order tied paths differently.
+- Regenerating the data depends on Python's `random` module. A future Python version could change its sampling and therefore the names and titles.
+- Quarto versions affect rendering, not the numbers.
+
+### Model limitations {#sec-limitations}
+
+1. **Group membership only.** ACLs, sessions, Group Policy and Kerberos delegation are not modeled, so real exposure could be larger than a membership graph shows.
+2. **Synthetic topology.** The same author planted the misconfigurations, the redundant memberships and the checks. The results are not estimates for any real directory and are not a blind test.
+3. **Design choices drive the ranking.** The `PRJ-DataPlatform` project group supplies `r sum(exp_standard$name %in% memberships$member_name[memberships$group_name == "PRJ-DataPlatform"])` of the principals behind the M2 misconfiguration. Without that group the order of the two largest fixes would differ.
+4. **Intended administrators are given.** The split between sanctioned and unsanctioned access rests on the `intended_admin` field.
+5. **A single snapshot.** Membership changes after extraction, including time-bound access, are not represented.
+6. **Effort ratings are judgments.** They were not measured.
+
+What would change the conclusions:
+
+| If this were true | Effect |
+|:-------------------------------------|:---------------------------------------------|
+| Other relationship types were added | More principals could reach Domain-Admins, and the chokepoints could move |
+| Some service account access were sanctioned | Those accounts would move from unintended exposure to intended |
+| Project membership were limited to senior staff | No standard employee would be exposed through that group |
+
+What real data would replace:
+
+| Synthetic input | Real source |
+|:-------------------------|:-------------------------------------------------|
+| Users and groups | Directory export |
+| Membership edges | `Get-ADGroupMember` without recursion, or an identity governance export |
+| Intended administrators | An approved privileged access register |
+| Declared tiers | The organization's tiering standard |
+
+The results can be used to illustrate the method and to design a review. They should not be quoted as measurements of risk.
+
+## Licenses {#licenses}
+
+The code and the synthetic data are released under the [MIT License](license.qmd). Third-party software keeps its own terms, as stated in each package's description on CRAN:
+
+| Software | License |
+|:----------------------|:--------------------------------------------------------|
+| [igraph](https://cran.r-project.org/package=igraph) | GPL (≥ 2) |
+| [ggplot2 and tidyverse](https://cran.r-project.org/package=tidyverse) | MIT |
+| [ggraph](https://cran.r-project.org/package=ggraph) | MIT |
+| [ggrepel](https://cran.r-project.org/package=ggrepel) | GPL-3 |
+| [kableExtra](https://cran.r-project.org/package=kableExtra) | MIT |
+| [knitr](https://cran.r-project.org/package=knitr) | GPL |
+| [reactable](https://cran.r-project.org/package=reactable) | MIT |
+| [sessioninfo](https://cran.r-project.org/package=sessioninfo) | GPL-2 |
+
+## Session information {#session-info}
+
+The site was built with R and Quarto. The analysis loads `tidyverse`, `igraph`, `ggraph`, `ggrepel`, `kableExtra`, `knitr` and `reactable`, and also calls `sessioninfo`, `testthat` and `renv` (the diagnostic script also calls `jsonlite`). Package versions are pinned in `renv.lock`; run `renv::restore()` to install them.
+
+::: {.callout-note icon="false" collapse="true"}
+## Full R session information
+
+```{r}
+#| label: session-information
+#| echo: false
+sessioninfo::session_info()
+```
+:::

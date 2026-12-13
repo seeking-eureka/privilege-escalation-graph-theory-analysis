@@ -1,0 +1,245 @@
+---
+title: "Escalation"
+subtitle: "Who reaches Domain-Admins, and through which groups"
+---
+
+```{r}
+#| label: load
+#| include: false
+source("R/setup.R")
+```
+
+Starting from the [privilege graph](directory.qmd#graph-construction), this page traces every route to Domain-Admins.
+
+## Privilege Escalation Path Analysis
+
+```{r}
+#| label: tbl-reach
+#| tbl-cap: "Principals with a path to Domain-Admins"
+
+reachable |>
+  mutate(category = case_when(
+    intended_admin ~ "Human, intended administrator",
+    node_type == "human" ~ "Human, unintended",
+    TRUE ~ "Service account"
+  )) |>
+  count(category) |>
+  mutate(
+    total = if_else(category == "Service account", n_service, n_human),
+    share = pct(n, total)
+  ) |>
+  house_table(c("Category", "Reach Domain-Admins", "Total in environment", "Share"),
+              full_width = FALSE)
+```
+
+**How to read the table.** Each row is a category of principal, meaning a person or a service account (an account used by software). The columns show how many can reach Domain-Admins, the group with full control of the directory, how many exist, and the share. Intended administrators are meant to have that control.
+
+**What the table tells you.** `r nrow(exposed)` principals hold this control without being meant to. Service accounts are far more exposed than people: `r pct(nrow(exp_svc), n_service)` against `r pct(nrow(exp_human), n_human)`. That matters because service accounts often sit outside routine access reviews, so nobody is likely to question their rights.
+
+```{r}
+#| label: fig-hops
+#| fig-cap: "Shortest path length to Domain-Admins"
+
+reachable |>
+  mutate(category = case_when(
+    intended_admin ~ "Human (intended admin)",
+    node_type == "human" ~ "Human",
+    TRUE ~ "Service"
+  )) |>
+  count(path_length, category) |>
+  ggplot(aes(path_length, n, fill = category)) +
+  geom_col(position = position_dodge(preserve = "single"), width = 0.8) +
+  geom_text(aes(label = n), position = position_dodge(width = 0.8, preserve = "single"),
+            vjust = -0.4, size = 3.3) +
+  scale_fill_manual(values = c("Human" = "#4A90D9", "Service" = "#E8A838",
+                               "Human (intended admin)" = "#9AA5B1"), name = NULL) +
+  scale_x_continuous(breaks = seq_len(max(reachable$path_length))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Shortest Path Length to Domain-Admins",
+       x = "Minimum hops to Domain-Admins", y = "Number of principals")
+```
+
+**How to read the plot.** Each bar counts principals by the fewest membership steps, or hops, between them and Domain-Admins. One hop is direct membership; each further hop is one group inside another. Blue is people, orange is service accounts and gray is intended administrators.
+
+**What the plot tells you.** Every principal shown holds full control if its password is stolen. More hops only make that harder to see. Of `r nrow(exp_human)` exposed people, `r sum(exp_human$path_length >= 4)` sit four or more hops away, far beyond a direct membership report. `r nrow(svc_two_hops)` service accounts are two hops away, `r length(svc_two_hops_design)` of them through memberships nobody has flagged.
+
+```{r}
+#| label: tbl-misconfig
+#| tbl-cap: "Misconfiguration edges"
+
+memberships |>
+  filter(misconfiguration) |>
+  arrange(misconfig_id) |>
+  transmute(misconfig_id, member_name, str_to_title(member_type), group_name, notes) |>
+  house_table(c("ID", "Principal / group", "Type", "Nested into", "Origin"))
+```
+
+**How to read the table.** Each row is one membership flagged as a mistake, numbered M1 to M`r n_misc`. It shows who was added, whether that is a group or a service account, the group they were added to, and the story of how it happened.
+
+**What the table tells you.** Each began as an ordinary business decision, such as covering a staff shortage, and was never reversed. Of these, `r sum(flagged$member_type == "group")` place a whole group inside another, so everyone in it inherits the access. The stories are invented for this synthetic company. [Remediation](remediation.qmd) ranks the fixes.
+
+```{r}
+#| label: tbl-paths
+#| tbl-cap: "Representative shortest escalation paths"
+
+reaching_t3 <- effective_tier(g) |>
+  filter(node_type == "group", declared_tier == 3, is.finite(hops)) |>
+  arrange(name)
+
+representatives <- character()
+for (grp in reaching_t3$name) {
+  candidates <- memberships |>
+    filter(group_name == grp, member_name %in% exp_human$name,
+           !member_name %in% representatives) |>
+    left_join(select(users, member_name = username, is_senior), by = join_by(member_name)) |>
+    arrange(desc(is_senior), member_name)
+  representatives <- c(representatives, head(candidates$member_name, 1))
+}
+representatives <- c(representatives, flagged$from[flagged$member_type == "service"])
+
+path_table <- users |>
+  filter(username %in% representatives) |>
+  arrange(match(username, representatives)) |>
+  transmute(
+    account = paste0(username, " (", if_else(user_type == "human", title, "service"), ")"),
+    path = map_chr(username, \(n) shortest_path_string(g, n)),
+    hops = str_count(path, "->")
+  )
+
+house_table(path_table, c("Account", "Shortest path", "Hops"))
+```
+
+**How to read the table.** Each row follows one example account to Domain-Admins: read the path left to right, each arrow meaning "is a member of". The examples are chosen by rule, one for each senior or project group that reaches Domain-Admins, plus each flagged service account.
+
+**What the table tells you.** Of `r nrow(exp_human)` exposed people, `r humans_via_t3` depend on a senior or project group. `r nrow(exp_standard)` are not senior staff at all: they belong to `PRJ-DataPlatform`, a cross-department project whose access runs through the M2 mistake. A harmless-looking project membership can therefore carry full control of the directory.
+
+```{r}
+#| label: tbl-multiplicity
+#| tbl-cap: "Number of distinct paths to Domain-Admins per reachable principal"
+
+multiplicity |>
+  count(n_paths, name = "principals") |>
+  house_table(c("Distinct paths", "Principals"), full_width = FALSE)
+```
+
+**How to read the table.** Each row shows how many separate routes to Domain-Admins a principal has, and how many principals have that number. It counts every principal who can reach it, including intended administrators.
+
+**What the table tells you.** `r sum(multiplicity$n_paths > 1)` principals have more than one route. Closing one route may leave their access in place, so each fix should be rechecked against the whole graph. A directory with more overlapping memberships than this one would make that check more important.
+
+```{r}
+#| label: fig-paths
+#| fig-cap: "Privilege graph with escalation paths emphasized"
+#| fig-height: 9
+
+on_path <- unique(unlist(lapply(exposed$name, \(n) unlist(geodesics(g, n)))))
+
+g_full <- g
+V(g_full)$category <- case_when(
+  V(g)$node_type == "human" ~ "Human",
+  V(g)$node_type == "service" ~ "Service",
+  TRUE ~ names(tier_colors)[V(g)$tier]
+)
+V(g_full)$emphasis <- V(g)$name %in% c(on_path, TARGET)
+V(g_full)$label <- if_else(
+  V(g)$name %in% representatives | (V(g_full)$emphasis & V(g)$node_type == "group"),
+  V(g)$name, ""
+)
+
+set.seed(2026)
+ggraph(g_full, layout = "fr") +
+  geom_edge_link(
+    aes(color = misconfiguration, width = misconfiguration, alpha = misconfiguration),
+    arrow = arrow(length = unit(2, "mm"), type = "closed"), end_cap = circle(2.5, "mm")
+  ) +
+  scale_edge_color_manual(values = c("FALSE" = "#BBBBBB", "TRUE" = brand_highlight),
+                          labels = c("Standard edge", "Misconfiguration"), name = "Edge type") +
+  scale_edge_width_manual(values = c("FALSE" = 0.3, "TRUE" = 1.3), guide = "none") +
+  scale_edge_alpha_manual(values = c("FALSE" = 0.45, "TRUE" = 1), guide = "none") +
+  geom_node_point(aes(fill = category, size = emphasis, alpha = emphasis),
+                  shape = 21, color = "white", stroke = 0.4) +
+  scale_fill_manual(values = tier_colors, name = "Node type / declared tier",
+                    guide = guide_legend(override.aes = list(size = 4, alpha = 1))) +
+  scale_size_manual(values = c("FALSE" = 2.2, "TRUE" = 4.5), guide = "none") +
+  scale_alpha_manual(values = c("FALSE" = 0.35, "TRUE" = 1), guide = "none") +
+  geom_node_label(aes(label = label, filter = label != ""), size = 2.7, repel = TRUE,
+                  color = brand_text, label.size = 0, fill = alpha("white", 0.75),
+                  max.overlaps = Inf) +
+  labs(title = "NexaCore Privilege Graph") +
+  graph_theme()
+```
+
+**How to read the plot.** Each dot is a person, service account or group, and each arrow means "is a member of". Red arrows are flagged mistakes. Large dots lie on an unintended shortest route to Domain-Admins; names mark the groups on those routes and the example accounts. Where a dot sits carries no meaning.
+
+**What the plot tells you.** Exposure gathers into a few groups close to Domain-Admins, while most of the directory is faded: `r n_principals - nrow(reachable)` of `r n_principals` principals have no route at all. Reviewing that small cluster is a much more manageable task than reviewing every account.
+
+## Chokepoints and Critical Nodes
+
+```{r}
+#| label: tbl-carriers
+#| tbl-cap: "Escalation carriers"
+
+carrier_table <- carriers |>
+  left_join(select(groups, group = group_name, tier, description), by = join_by(group)) |>
+  transmute(group, tier, carried = round(carried, 1),
+            share = pct(carried, nrow(exposed)), description)
+
+house_table(carrier_table,
+            c("Group", "Declared tier", "Principals carried", "Share of exposed", "Description")) |>
+  row_spec(which(carrier_table$carried == max(carrier_table$carried)), background = "#FFF0F0")
+```
+
+```{r}
+#| label: fig-carriers
+#| fig-cap: "Escalation carriers ranked"
+
+carrier_table |>
+  mutate(group = fct_reorder(group, carried), tier_label = names(tier_colors)[tier]) |>
+  ggplot(aes(carried, group, fill = tier_label)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = carried), hjust = -0.2, size = 3.3) +
+  scale_fill_manual(values = tier_colors, name = "Declared tier") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(title = "Escalation Carriers", x = "Exposed principals carried", y = NULL)
+```
+
+**How to read the table and plot.** Each row or bar is a group, showing how many exposed principals have a shortest route to Domain-Admins through it. Someone with two equally short routes counts half toward each. The shaded row marks the highest. Bar color shows the group's official tier.
+
+**What the table and plot tell you.** `r carriers$group[1]` carries `r carriers$carried[1]` of `r nrow(exposed)` exposed principals and `r carriers$group[2]` carries `r carriers$carried[2]`, so these two deserve the closest control. Counts overlap, because one route crosses several groups; do not add them. `Backup-Operators`, where the 2019 mistake sits, carries `r carriers$carried[carriers$group == "Backup-Operators"]`.
+
+A stricter measure is the minimum cut, the fewest group nestings whose removal ends every unintended path. It is `r nrow(cut_edges)` edges here: `r combine_words(paste0("\x60", cut_edges$from, " -> ", cut_edges$to, "\x60"))`. Removing them would also remove the access of administrators who depend on them, so they would need a sanctioned replacement. The cut does not consider individual memberships.
+
+```{r}
+#| label: tbl-betweenness
+#| tbl-cap: "For contrast: top five groups by all-pairs betweenness centrality"
+
+betweenness_global |>
+  slice_head(n = 5) |>
+  mutate(score = sprintf("%.3f", score * 100),
+         reaches = if_else(is.finite(hops_to_target(g, name)), "Yes", "No")) |>
+  select(name, score, reaches) |>
+  house_table(c("Group", "Betweenness (×100)", "Reaches Domain-Admins"), full_width = FALSE)
+```
+
+**How to read the table.** This table shows a common alternative measure, betweenness, which scores how often a group lies on the shortest route between any two points in the directory. The last column says whether that group can reach Domain-Admins.
+
+**What the table tells you.** `r reaching_top <- sum(is.finite(hops_to_target(g, head(betweenness_global$name, 5)))); if (reaching_top == 0) "None" else reaching_top` of these top five groups can reach Domain-Admins. They score highly because many staff pass through them, not because they are dangerous. A review guided by this measure would look in the wrong place, which is why this analysis counts only routes ending at Domain-Admins.
+
+## Declared Tier and Effective Tier {#sec-effective-tier}
+
+Anything that reaches Domain-Admins is, in effect, Tier 0, whatever its label says.
+
+```{r}
+#| label: tbl-mismatch
+#| tbl-cap: "Declared tier against effective tier"
+
+mismatch |>
+  transmute(name, str_to_title(node_type),
+            declared = replace_na(as.character(declared_tier), "none"),
+            effective_tier, hops, first_edge) |>
+  house_table(c("Node", "Type", "Declared tier", "Effective tier", "Hops", "First edge")) |>
+  scroll_box(height = "420px")
+```
+
+**How to read the table.** Each row is a group or account with more power than its label suggests; scroll to see all. Declared tier is the official label, where a higher number means less privilege. Effective tier 0 means it can reach Domain-Admins. First edge is its first step there.
+
+**What the table tells you.** This check needs no list of known mistakes. It finds unflagged weaknesses, including `Backup-Operators` and `Network-Admins` sitting inside `IT-Admins`, and `r nrow(residual_svc)` service accounts. It cannot tell approved access from unapproved; that needs a maintained list of intended administrators.

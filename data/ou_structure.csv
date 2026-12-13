@@ -1,0 +1,17 @@
+ou_path,description
+"DC=nexacore,DC=com",NexaCore root domain
+"OU=Users,DC=nexacore,DC=com",All human user accounts
+"OU=HR,OU=Users,DC=nexacore,DC=com",Human Resources
+"OU=Finance,OU=Users,DC=nexacore,DC=com",Finance
+"OU=RD,OU=Users,DC=nexacore,DC=com",Research & Development
+"OU=Operations,OU=Users,DC=nexacore,DC=com",Operations & Delivery
+"OU=ITSupport,OU=Users,DC=nexacore,DC=com",IT Support
+"OU=Product,OU=Users,DC=nexacore,DC=com",Product
+"OU=PMO,OU=Users,DC=nexacore,DC=com",Project Management Office
+"OU=SalesMktg,OU=Users,DC=nexacore,DC=com",Sales & Marketing
+"OU=Risk,OU=Users,DC=nexacore,DC=com",Risk
+"OU=Legal,OU=Users,DC=nexacore,DC=com",Legal & Compliance
+"OU=Executive,OU=Users,DC=nexacore,DC=com",Executive Team
+"OU=ServiceAccounts,DC=nexacore,DC=com",Non-interactive service accounts
+"OU=Groups,DC=nexacore,DC=com",Security and distribution groups
+"OU=Computers,DC=nexacore,DC=com",Workstations and servers (placeholder)

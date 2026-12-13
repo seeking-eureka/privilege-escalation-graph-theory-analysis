@@ -1,0 +1,62 @@
+project:
+  type: website
+  output-dir: docs
+  render:
+    - index.qmd
+    - directory.qmd
+    - escalation.qmd
+    - remediation.qmd
+    - reproducibility.qmd
+    - license.qmd
+
+website:
+  title: "Active Directory Privilege Escalation"
+  favicon: assets/images/favicon.svg
+  search: false
+  page-navigation: true
+  sidebar:
+    logo: assets/images/logo.svg
+    logo-alt: "Seeking Eureka"
+    style: floating
+    contents:
+      - href: index.qmd
+        text: Overview
+      - href: directory.qmd
+        text: Directory
+      - href: escalation.qmd
+        text: Escalation
+      - href: remediation.qmd
+        text: Remediation
+      - href: reproducibility.qmd
+        text: Reproducibility
+  page-footer:
+    center: "© 2026 Patrick Lefler ⦁ [MIT License](license.qmd) ⦁ Built with R & Quarto"
+
+format:
+  html:
+    code-copy: true
+    code-fold: true
+    code-overflow: wrap
+    code-summary: "Display code"
+    code-tools: true
+    df-print: kable
+    fig-align: center
+    fig-height: 6
+    fig-width: 10
+    highlight-style: arrow
+    lightbox: true
+    linkcolor: "#0166CC"
+    page-layout: full
+    smooth-scroll: true
+    theme: [sandstone, theme.scss]
+    toc: true
+    toc-depth: 3
+    toc-title: "Contents"
+
+execute:
+  warning: false
+  message: false
+
+knitr:
+  opts_chunk:
+    comment: "#>"

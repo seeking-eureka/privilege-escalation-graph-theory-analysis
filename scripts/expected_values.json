@@ -1,0 +1,22 @@
+{
+  "principals": 175,
+  "humans": 160,
+  "service_accounts": 15,
+  "intended_admins": 2,
+  "groups": 33,
+  "membership_edges": 274,
+  "misconfiguration_edges": 6,
+  "reachable": 29,
+  "reachable_unintended": 27,
+  "reachable_unintended_humans": 18,
+  "reachable_unintended_service": 9,
+  "reachable_after_fixes": ["kvolkov", "mnovak", "smartin", "svc-backup", "svc-dbsync", "svc-dlp", "svc-idp", "svc-patching", "svc-vault"],
+  "hops": {"1": 1, "2": 7, "3": 4, "4": 13, "5": 4},
+  "principals_with_multiple_paths": 3,
+  "single_edge_radius": {"M1": 6, "M2": 11, "M3": 1, "M4": 4, "M5": 1, "M6": 1},
+  "sequential_order": ["M2", "M1", "M3", "M5", "M6", "M4"],
+  "sequential_marginal": [11, 6, 1, 1, 1, 0],
+  "carriers": {"IT-Admins": 14, "Security-Admins": 13, "DevSecOps-Privileged": 11, "Backup-Operators": 8, "PRJ-DataPlatform": 6.5, "Finance-Managers": 6, "Executive-Staff": 4, "RD-Leads": 3.5, "Network-Admins": 2, "IT-Senior": 1},
+  "min_cut": ["IT-Admins -> Domain-Admins", "Security-Admins -> Domain-Admins"],
+  "tier_mismatch_groups": ["Backup-Operators", "DevSecOps-Privileged", "Executive-Staff", "Finance-Managers", "IT-Admins", "IT-Senior", "Network-Admins", "PRJ-DataPlatform", "RD-Leads", "Security-Admins"]
+}

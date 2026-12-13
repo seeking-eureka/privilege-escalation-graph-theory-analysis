@@ -1,0 +1,34 @@
+group_name,tier,description,group_type
+Domain-Admins,1,Full domain control — highest privilege group,security
+IT-Admins,2,Local admin rights on all servers and workstations,security
+Security-Admins,2,"GPO management, security policy, audit log access",security
+Network-Admins,2,"Firewall, switch, routing configuration access",security
+Backup-Operators,2,Read access to all file shares for backup purposes,security
+DevSecOps-Privileged,2,Elevated access for DevSecOps pipeline operations,security
+HR-Managers,3,Senior HR staff — HRIS admin and payroll access,security
+Finance-Managers,3,Finance leads — GL system and treasury access,security
+RD-Leads,3,Engineering leads — production deployment rights,security
+Ops-Managers,3,Operations managers — logistics platform admin,security
+IT-Senior,3,Senior IT staff — elevated helpdesk and server access,security
+Product-Managers,3,Product leads — feature flag and release management,security
+PMO-Leads,3,Project leads — portfolio system admin access,security
+Sales-Managers,3,Sales leads — CRM admin and pricing approval,security
+Risk-Senior,3,Risk directors — GRC platform admin,security
+Legal-Managers,3,Legal leads — contract management system admin,security
+Executive-Staff,3,Executive team — board portal and sensitive data,security
+PRJ-DataPlatform,3,Cross-department data platform project team,security
+HR-Users,4,All HR department staff,security
+Finance-Users,4,All Finance department staff,security
+RD-Users,4,All R&D department staff,security
+Ops-Users,4,All Operations staff,security
+IT-Users,4,All IT Support staff,security
+Product-Users,4,All Product department staff,security
+PMO-Users,4,All PMO staff,security
+Sales-Users,4,All Sales & Marketing staff,security
+Risk-Users,4,All Risk department staff,security
+Legal-Users,4,All Legal & Compliance staff,security
+Executive-Users,4,All Executive team members,security
+VPN-Users,4,Split-tunnel VPN access — all staff,security
+Finance-Systems,4,"Access to core finance platform (Workday, NetSuite)",security
+GRC-Platform,4,Access to GRC and risk management tooling,security
+All-Staff,4,Universal distribution group — all employees,security
